@@ -18,6 +18,8 @@ nonisolated struct NotchEngineDemand: Equatable, Sendable {
     var systemStats = false
     var systemStatsBackground = false
     var idleMonitor = false
+    var progressMonitor = false
+    var meetingMonitor = false
 
     static let none = NotchEngineDemand()
 }
@@ -220,6 +222,22 @@ final class NotchPreferences {
         didSet { defaults.set(showHeavyProcessLiveActivity, forKey: "showHeavyProcessLiveActivity") }
     }
 
+    var showProgressLiveActivity: Bool {
+        didSet { defaults.set(showProgressLiveActivity, forKey: "showProgressLiveActivity") }
+    }
+
+    var showProgressCompletionPeek: Bool {
+        didSet { defaults.set(showProgressCompletionPeek, forKey: "showProgressCompletionPeek") }
+    }
+
+    var showMeetingLiveActivity: Bool {
+        didSet { defaults.set(showMeetingLiveActivity, forKey: "showMeetingLiveActivity") }
+    }
+
+    var enableQuickDropZones: Bool {
+        didSet { defaults.set(enableQuickDropZones, forKey: "enableQuickDropZones") }
+    }
+
     var showQuotaResetPeek: Bool {
         didSet { defaults.set(showQuotaResetPeek, forKey: "showQuotaResetPeek") }
     }
@@ -400,6 +418,14 @@ final class NotchPreferences {
         didSet { defaults.set(showIdleOnHardwareNotch, forKey: "showIdleOnHardwareNotch") }
     }
 
+    /// Shrinks closed wings on a physical notch so they never touch menu bar items or the `»` overflow chevron.
+    var avoidMenuBarItems: Bool {
+        didSet {
+            defaults.set(avoidMenuBarItems, forKey: "avoidMenuBarItems")
+            MenuBarSafeAreaMonitor.shared.sync()
+        }
+    }
+
     var idleWingWidth: CGFloat {
         didSet { defaults.set(idleWingWidth, forKey: "idleWingWidth") }
     }
@@ -426,6 +452,14 @@ final class NotchPreferences {
 
     var musicEnableMicLevelMeter: Bool {
         didSet { defaults.set(musicEnableMicLevelMeter, forKey: "musicEnableMicLevelMeter") }
+    }
+
+    var musicShowLyricsInPeek: Bool {
+        didSet { defaults.set(musicShowLyricsInPeek, forKey: "musicShowLyricsInPeek") }
+    }
+
+    var musicDynamicNotchBorder: Bool {
+        didSet { defaults.set(musicDynamicNotchBorder, forKey: "musicDynamicNotchBorder") }
     }
 
     var timerDefaultMinutes: Int {
@@ -563,6 +597,10 @@ final class NotchPreferences {
         showBatteryLiveActivity = bool("showBatteryLiveActivity", true)
         showAIQuotaLiveActivity = bool("showAIQuotaLiveActivity", true)
         showHeavyProcessLiveActivity = bool("showHeavyProcessLiveActivity", true)
+        showProgressLiveActivity = bool("showProgressLiveActivity", true)
+        showProgressCompletionPeek = bool("showProgressCompletionPeek", true)
+        showMeetingLiveActivity = bool("showMeetingLiveActivity", true)
+        enableQuickDropZones = bool("enableQuickDropZones", true)
         showQuotaResetPeek = bool("showQuotaResetPeek", true)
         showSystemAlertPeek = bool("showSystemAlertPeek", true)
         heavyProcessThreshold = number("heavyProcessThreshold", 70.0)
@@ -622,6 +660,7 @@ final class NotchPreferences {
         idleAnimationSpeed = number("idleAnimationSpeed", 1.0)
         showIdleOnHardwareNotch = bool("showIdleOnHardwareNotch", true)
         idleWingWidth = CGFloat(number("idleWingWidth", 68))
+        avoidMenuBarItems = bool("avoidMenuBarItems", true)
         hardwareNotchTabBarStyle = HardwareNotchTabBarStyle(rawValue: defaults.string(forKey: "hardwareNotchTabBarStyle") ?? "") ?? .unifiedBelow
 
         musicShowVisualizer = bool("musicShowVisualizer", true)
@@ -629,6 +668,8 @@ final class NotchPreferences {
         musicShowArtworkGlow = bool("musicShowArtworkGlow", true)
         musicShowAudioRouteSelector = bool("musicShowAudioRouteSelector", true)
         musicEnableMicLevelMeter = bool("musicEnableMicLevelMeter", false)
+        musicShowLyricsInPeek = bool("musicShowLyricsInPeek", true)
+        musicDynamicNotchBorder = bool("musicDynamicNotchBorder", true)
 
         timerDefaultMinutes = defaults.object(forKey: "timerDefaultMinutes") == nil ? 5 : defaults.integer(forKey: "timerDefaultMinutes")
         timerPlayCompletionSound = bool("timerPlayCompletionSound", true)
@@ -743,23 +784,29 @@ final class NotchPreferences {
 
     func isLiveActivityEnabled(_ kind: LiveActivityKind) -> Bool {
         switch kind {
+        case .meeting: return showMeetingLiveActivity
+        case .progress: return showProgressLiveActivity
         case .timer: return showTimerLiveActivity
         case .music: return showMusicLiveActivity
         case .calendar: return showCalendarLiveActivity
         case .battery: return showBatteryLiveActivity
         case .aiQuota: return showAIQuotaLiveActivity
         case .heavyProcess: return showHeavyProcessLiveActivity
+        case .pushToTalk: return PushToTalkManager.shared.showPersistentNotchIndicator
         }
     }
 
     func setLiveActivity(_ kind: LiveActivityKind, enabled: Bool) {
         switch kind {
+        case .meeting: showMeetingLiveActivity = enabled
+        case .progress: showProgressLiveActivity = enabled
         case .timer: showTimerLiveActivity = enabled
         case .music: showMusicLiveActivity = enabled
         case .calendar: showCalendarLiveActivity = enabled
         case .battery: showBatteryLiveActivity = enabled
         case .aiQuota: showAIQuotaLiveActivity = enabled
         case .heavyProcess: showHeavyProcessLiveActivity = enabled
+        case .pushToTalk: PushToTalkManager.shared.showPersistentNotchIndicator = enabled
         }
     }
 
@@ -786,7 +833,9 @@ final class NotchPreferences {
             aiQuota: FeatureManager.shared.isEnabled(.aiQuota) && (isHomeCardVisible(.aiQuota) || showAIQuotaLiveActivity),
             systemStats: wantsSystemStats,
             systemStatsBackground: wantsSystemStatsBackground,
-            idleMonitor: idleAnimation != .none
+            idleMonitor: idleAnimation != .none,
+            progressMonitor: showProgressLiveActivity || showProgressCompletionPeek,
+            meetingMonitor: showMeetingLiveActivity
         )
     }
 
@@ -956,6 +1005,10 @@ final class NotchPreferences {
         showBatteryLiveActivity = true
         showAIQuotaLiveActivity = true
         showHeavyProcessLiveActivity = true
+        showProgressLiveActivity = true
+        showProgressCompletionPeek = true
+        showMeetingLiveActivity = true
+        enableQuickDropZones = true
         liveActivityPriority = LiveActivityKind.allCases
         liveActivityLayout = .combined
         showPausedTimerActivity = true
@@ -986,12 +1039,15 @@ final class NotchPreferences {
         idleAnimationSpeed = 1.0
         showIdleOnHardwareNotch = true
         idleWingWidth = 68
+        avoidMenuBarItems = true
         hardwareNotchTabBarStyle = .unifiedBelow
         musicShowVisualizer = true
         musicShowElapsedTimes = true
         musicShowArtworkGlow = true
         musicShowAudioRouteSelector = true
         musicEnableMicLevelMeter = false
+        musicShowLyricsInPeek = true
+        musicDynamicNotchBorder = true
         timerDefaultMinutes = 5
         timerPlayCompletionSound = true
         focusModeEnabled = false

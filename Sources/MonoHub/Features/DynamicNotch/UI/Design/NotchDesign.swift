@@ -3,12 +3,12 @@ import AppKit
 
 enum NotchTheme {
     // Tuned macOS 27 spring curves
-    static let expand = Animation.spring(duration: 0.34, bounce: 0.14)
-    static let collapse = Animation.spring(duration: 0.25, bounce: 0.04)
-    static let content = Animation.spring(duration: 0.28, bounce: 0.08)
-    static let activity = Animation.spring(duration: 0.32, bounce: 0.15)
-    static let islandBounce = Animation.spring(duration: 0.24, bounce: 0.22)
-    static let hover = Animation.spring(duration: 0.20, bounce: 0.08)
+    static let expand = Animation.spring(duration: 0.32, bounce: 0.16)
+    static let collapse = Animation.spring(duration: 0.24, bounce: 0.04)
+    static let content = Animation.spring(duration: 0.26, bounce: 0.08)
+    static let activity = Animation.spring(duration: 0.30, bounce: 0.16)
+    static let islandBounce = Animation.spring(duration: 0.22, bounce: 0.24)
+    static let hover = Animation.spring(duration: 0.18, bounce: 0.08)
 
     static func motion(_ animation: Animation, reduced: Bool) -> Animation? {
         reduced ? nil : animation
@@ -510,13 +510,15 @@ struct EqualizerAnimationView: View {
     var isAnimating: Bool = true
     var tint: Color = .pink
     var maxHeight: CGFloat = 14
+    var animateWhenClosed: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let controller = NotchWindowController.shared
         let visible = !controller.isDisplayAsleep && !AppExclusionManager.shared.isSuppressed
-        let active = isAnimating && controller.isExpanded && visible && !reduceMotion
+        let allowAnimation = controller.isExpanded || (animateWhenClosed && !ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let active = isAnimating && allowAnimation && visible && !reduceMotion
         Image(systemName: "waveform")
             .font(.system(size: maxHeight, weight: .semibold))
             .foregroundStyle(tint)

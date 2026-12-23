@@ -40,7 +40,7 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
     private var outsideClickMonitor: Any?
     private var previousApp: NSRunningApplication?
     private var purgeTask: Task<Void, Never>?
-    private var prewarmTask: Task<Void, Never>?
+    private var shadowWorkItem: DispatchWorkItem?
     private var isConfirmingSelection = false
 
     private override init() {
@@ -121,8 +121,8 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
         hide(restoringFocus: false)
         purgeTask?.cancel()
         purgeTask = nil
-        prewarmTask?.cancel()
-        prewarmTask = nil
+        shadowWorkItem?.cancel()
+        shadowWorkItem = nil
         stopOutsideClickMonitor()
         viewModel.releaseContent()
         if let screenObserver {
@@ -138,7 +138,7 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
         SwitcherHotkeyManager.shared.updateOverlayState(isVisible: false, isTextEntryActive: false)
     }
 
-    func show(appOnly: Bool = false) {
+    func show(appOnly: Bool = false, forward: Bool = true) {
         guard SwitcherFeature.isActive else {
             MainWindowController.shared.show(item: .windowSwitcher)
             return
@@ -149,18 +149,37 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
         SwitcherPermissionsManager.shared.refresh()
         let panel = loadPanel()
 
-        if let frontmost = NSWorkspace.shared.frontmostApplication, frontmost != NSRunningApplication.current {
-            previousApp = frontmost
+        if let frontmost = NSWorkspace.shared.frontmostApplication {
+            if frontmost != NSRunningApplication.current
+                || MainWindowController.shared.isWindowVisible
+                || ScreenshotController.shared.hasOpenEditors {
+                previousApp = frontmost
+            }
         }
-        if let screen = activeScreen() { updateAvailableSpace(for: screen) }
-        viewModel.refreshWindows(appOnly: appOnly, targetPID: previousApp?.processIdentifier, screens: ScreenSnapshot.capture())
-        layoutPanel()
+        let screens = ScreenSnapshot.capture()
+        if let screen = activeScreen(using: screens) { updateAvailableSpace(for: screen) }
+        viewModel.refreshWindows(
+            appOnly: appOnly,
+            forward: forward,
+            targetPID: previousApp?.processIdentifier,
+            targetAppName: previousApp?.localizedName,
+            screens: screens
+        )
+        layoutPanel(screens: screens)
 
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
         startOutsideClickMonitor()
         syncOverlayState()
         scheduleShadowUpdate()
+    }
+
+    func suspendForSleepOrLock() {
+        hide(restoringFocus: false)
+        purgeTask?.cancel()
+        purgeTask = nil
+        viewModel.releaseContent()
+        SwitcherWindowManager.shared.clearCache()
     }
 
     func hide(restoringFocus: Bool = true) {
@@ -189,16 +208,6 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
         }
     }
 
-    private func prewarmCapture() {
-        guard SwitcherPermissionsManager.shared.hasScreenRecording, prewarmTask == nil else { return }
-        prewarmTask = Task { [weak self] in
-            await Task.detached(priority: .utility) {
-                await SwitcherWindowManager.shared.prewarm()
-            }.value
-            self?.prewarmTask = nil
-        }
-    }
-
     private func scheduleIdlePurge() {
         purgeTask?.cancel()
         purgeTask = Task { [weak self] in
@@ -211,13 +220,16 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
     }
 
     private func scheduleShadowUpdate() {
+        shadowWorkItem?.cancel()
         guard panel?.hasShadow == true else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+        let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let panel = self?.panel, panel.isVisible else { return }
                 panel.invalidateShadow()
             }
         }
+        shadowWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
     }
 
     func perform(_ action: HotkeyAction) {
@@ -232,13 +244,13 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
         }
 
         switch action {
-        case let .open(appOnly):
-            show(appOnly: appOnly)
+        case let .open(appOnly, forward):
+            show(appOnly: appOnly, forward: forward)
         case let .cycle(forward):
             if isVisible {
                 viewModel.cycle(forward: forward)
             } else {
-                show()
+                show(forward: forward)
             }
         case .confirm:
             if viewModel.isHelpOpen {
@@ -262,9 +274,19 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
         case .quitApp:
             quitSelectedApp()
         case .hideApp:
-            withSelectedWindow { SwitcherWindowManager.shared.hideApplication(pid: $0.pid) }
+            withSelectedWindow { window in
+                SwitcherWindowManager.shared.hideApplication(pid: window.pid)
+                viewModel.removeWindows(pid: window.pid)
+            }
         case .toggleMinimize:
-            withSelectedWindow { SwitcherWindowManager.shared.toggleMinimize(window: $0) }
+            withSelectedWindow { window in
+                SwitcherWindowManager.shared.toggleMinimize(window: window)
+                if SwitcherPreferencesManager.shared.showMinimizedWindows {
+                    viewModel.toggleMinimizedState(id: window.id)
+                } else if !window.isMinimized {
+                    viewModel.removeWindow(id: window.id)
+                }
+            }
         case .toggleZoom:
             withSelectedWindow { SwitcherWindowManager.shared.toggleZoom(window: $0) }
         case let .tile(side):
@@ -297,7 +319,9 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
         let target = viewModel.selectedWindow
         hide(restoringFocus: target == nil)
         if let target {
-            if NSApp.isActive, let app = NSRunningApplication(processIdentifier: target.pid) {
+            if NSApp.isActive,
+               target.pid != ProcessInfo.processInfo.processIdentifier,
+               let app = NSRunningApplication(processIdentifier: target.pid) {
                 NSApp.yieldActivation(to: app)
             }
             WindowActivationHistory.shared.record(window: target)
@@ -349,8 +373,8 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
         }
     }
 
-    func layoutPanel() {
-        guard let panel, let hostingView, let screen = activeScreen() else { return }
+    func layoutPanel(screens: ScreenSnapshot? = nil) {
+        guard let panel, let hostingView, let screen = activeScreen(using: screens) else { return }
         let visible = screen.visibleFrame
         let available = updateAvailableSpace(for: screen)
 
@@ -394,12 +418,12 @@ final class SwitcherPanelController: NSObject, NSWindowDelegate, SwitcherHotkeyM
         ).integral
     }
 
-    private func activeScreen() -> NSScreen? {
+    private func activeScreen(using snapshot: ScreenSnapshot? = nil) -> NSScreen? {
         let screens = NSScreen.screens
         if SwitcherPreferencesManager.shared.screenTarget == .activeWindow,
            let pid = previousApp?.processIdentifier,
            let window = viewModel.windows.first(where: { $0.pid == pid }),
-           let index = ScreenSnapshot.capture().screenIndex(containingCoreGraphics: window.bounds),
+           let index = (snapshot ?? ScreenSnapshot.capture()).screenIndex(containingCoreGraphics: window.bounds),
            screens.indices.contains(index) {
             return screens[index]
         }

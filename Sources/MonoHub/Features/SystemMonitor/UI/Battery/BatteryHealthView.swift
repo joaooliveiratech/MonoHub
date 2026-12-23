@@ -1,35 +1,109 @@
 import SwiftUI
 import Charts
 
+private enum BatteryHealthSectionID: String, CaseIterable, Identifiable {
+    case energyConsumers
+    case history
+    case preservation
+    case connectedDevices
+
+    var id: String { rawValue }
+}
+
 struct BatteryHealthView: View {
     private let engine = SystemMonitorEngine.shared
     private let healthEngine = BatteryHealthEngine.shared
 
+    @State private var expandedSections: Set<BatteryHealthSectionID> = []
+    @State private var filterText = ""
+
     var body: some View {
         let battery = engine.batteryData
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: HubMetrics.sectionSpacing) {
-
-                heroCard(battery: battery)
-
-                healthMetricsGrid(battery: battery)
-
-                recentEnergyConsumersCard(battery: battery)
-
-                if !healthEngine.history.isEmpty {
-                    historySection
-                }
-
-                preservationCard
-
-                if !battery.connectedDevices.isEmpty {
-                    connectedDevicesSection(devices: battery.connectedDevices)
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: battery.hasBattery ? localized("Battery Health") : localized("Power Supply"),
+                subtitle: battery.stateDetail,
+                systemImage: battery.hasBattery ? "battery.100percent.bolt" : "powerplug.portrait.fill",
+                tint: battery.healthPercent ?? 100 >= 80 ? .green : .orange
+            ) {
+                if battery.hasBattery {
+                    StatusBadge(
+                        "\(battery.levelPercent)% • \(battery.conditionDescription)",
+                        icon: battery.isCharging ? "bolt.fill" : "battery.100percent",
+                        color: battery.healthPercent ?? 100 >= 80 ? .green : .orange
+                    )
                 }
             }
-            .padding(HubMetrics.pagePadding)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    heroCard(battery: battery)
+
+                    healthMetricsGrid(battery: battery)
+
+                    HubAccordionSection(
+                        title: localized("Recent Energy Consumers"),
+                        subtitle: localized("Processes and apps using the most power and CPU time."),
+                        badgeText: localized("Energy"),
+                        badgeColor: .orange,
+                        systemImage: "flame.fill",
+                        tint: .orange,
+                        isExpanded: $expandedSections.contains(.energyConsumers)
+                    ) {
+                        recentEnergyConsumersCard(battery: battery)
+                    }
+
+                    if !healthEngine.history.isEmpty {
+                        HubAccordionSection(
+                            title: localized("Battery Health History"),
+                            subtitle: localized("Long-term maximum capacity and cycle count evolution."),
+                            badgeText: "\(healthEngine.history.count)",
+                            badgeColor: .blue,
+                            systemImage: "chart.xyaxis.line",
+                            tint: .blue,
+                            isExpanded: $expandedSections.contains(.history)
+                        ) {
+                            historySection
+                        }
+                    }
+
+                    HubAccordionSection(
+                        title: localized("Battery Preservation & Alerts"),
+                        subtitle: localized("Charge threshold reminders and tips to extend battery lifespan."),
+                        badgeText: localized("Protection"),
+                        badgeColor: .green,
+                        systemImage: "shield.checkered",
+                        tint: .green,
+                        isExpanded: $expandedSections.contains(.preservation)
+                    ) {
+                        preservationCard
+                    }
+
+                    if !battery.connectedDevices.isEmpty {
+                        HubAccordionSection(
+                            title: localized("Connected Accessories"),
+                            subtitle: localized("Battery levels of connected Bluetooth peripherals and accessories."),
+                            badgeText: "\(battery.connectedDevices.count)",
+                            badgeColor: .indigo,
+                            systemImage: "keyboard.badge.ellipsis",
+                            tint: .indigo,
+                            isExpanded: $expandedSections.contains(.connectedDevices)
+                        ) {
+                            connectedDevicesSection(devices: battery.connectedDevices)
+                        }
+                    }
+                }
+                .padding(HubMetrics.pagePadding)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                AccordionExpandToolbarButton(expandedSections: $expandedSections)
+            }
+        }
+        .accordionFilter($filterText)
         .onAppear {
             healthEngine.recordSample(from: engine.batteryData)
         }

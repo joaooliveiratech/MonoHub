@@ -95,9 +95,13 @@ final class AIQuotaStatusItemController: NSObject {
         withObservationTracking {
             let prefs = QuotaPreferencesManager.shared
             _ = prefs.displayMode
+            _ = prefs.menuBarScope
+            _ = prefs.primaryProvider
+            _ = prefs.primaryWindowByProvider
             _ = prefs.enabledProviders
             _ = prefs.alertColors
             _ = prefs.warningThreshold
+            _ = prefs.criticalThreshold
             _ = prefs.showInMenuBar
         } onChange: {
             Task { @MainActor in
@@ -213,8 +217,10 @@ final class AIQuotaStatusItemController: NSObject {
         menu.addItem(item(localized("Show Quotas"), symbol: "gauge.with.dots.needle.67percent", action: #selector(openPanel)))
         menu.addItem(item(localized("Refresh Now"), symbol: "arrow.clockwise", action: #selector(refreshNow)))
 
+        let prefs = QuotaPreferencesManager.shared
+
         let styles = NSMenu()
-        let current = QuotaPreferencesManager.shared.displayMode
+        let current = prefs.displayMode
         for mode in MenuBarDisplayMode.allCases {
             let styleItem = item(mode.title, symbol: mode.systemImage, action: #selector(selectDisplayMode(_:)))
             styleItem.representedObject = mode.rawValue
@@ -224,6 +230,71 @@ final class AIQuotaStatusItemController: NSObject {
         let styleRoot = item(localized("Menu Bar Style"), symbol: "paintbrush", action: nil)
         styleRoot.submenu = styles
         menu.addItem(styleRoot)
+
+        let scopes = NSMenu()
+        for scope in MenuBarScope.allCases {
+            let scopeItem = item(scope.title, symbol: scope.systemImage, action: #selector(selectMenuBarScope(_:)))
+            scopeItem.representedObject = scope.rawValue
+            scopeItem.state = scope == prefs.menuBarScope ? .on : .off
+            scopes.addItem(scopeItem)
+        }
+        let scopeRoot = item(localized("Menu Bar Scope"), symbol: "menubar.rectangle", action: nil)
+        scopeRoot.submenu = scopes
+        menu.addItem(scopeRoot)
+
+        let primaryMenu = NSMenu()
+        let autoItem = item(localized("Automatic"), symbol: "sparkles", action: #selector(selectPrimaryProvider(_:)))
+        autoItem.representedObject = ""
+        autoItem.state = prefs.primaryProvider == nil ? .on : .off
+        primaryMenu.addItem(autoItem)
+        primaryMenu.addItem(.separator())
+        for provider in prefs.enabledProviders {
+            let pItem = NSMenuItem(title: provider.displayName, action: #selector(selectPrimaryProvider(_:)), keyEquivalent: "")
+            pItem.target = self
+            pItem.representedObject = provider.id
+            pItem.image = provider.brandIcon
+            pItem.state = prefs.primaryProvider == provider ? .on : .off
+            primaryMenu.addItem(pItem)
+        }
+        let primaryRoot = item(localized("Primary Model"), symbol: "star.fill", action: nil)
+        primaryRoot.submenu = primaryMenu
+        menu.addItem(primaryRoot)
+
+        let multiWindowProviders = prefs.enabledProviders.filter { QuotaManager.shared.status(for: $0).windows.count > 1 }
+        if !multiWindowProviders.isEmpty {
+            let windowsRootMenu = NSMenu()
+            for provider in multiWindowProviders {
+                let status = QuotaManager.shared.status(for: provider)
+                let preferred = prefs.preferredWindowID(for: provider)
+                let providerSubmenu = NSMenu()
+
+                let autoWin = item(localized("Automatic"), symbol: "sparkles", action: #selector(selectPreferredWindow(_:)))
+                autoWin.representedObject = [provider.id, ""]
+                autoWin.state = preferred == nil ? .on : .off
+                providerSubmenu.addItem(autoWin)
+                providerSubmenu.addItem(.separator())
+
+                for window in status.windows {
+                    let wItem = NSMenuItem(
+                        title: "\(window.name) (\(Int(window.effectiveUsedPercent.rounded()))%)",
+                        action: #selector(selectPreferredWindow(_:)),
+                        keyEquivalent: ""
+                    )
+                    wItem.target = self
+                    wItem.representedObject = [provider.id, window.id]
+                    wItem.state = (preferred == window.id || preferred == window.name) ? .on : .off
+                    providerSubmenu.addItem(wItem)
+                }
+
+                let providerEntry = NSMenuItem(title: provider.displayName, action: nil, keyEquivalent: "")
+                providerEntry.image = provider.brandIcon
+                providerEntry.submenu = providerSubmenu
+                windowsRootMenu.addItem(providerEntry)
+            }
+            let windowsRoot = item(localized("Menu Bar Window"), symbol: "pin", action: nil)
+            windowsRoot.submenu = windowsRootMenu
+            menu.addItem(windowsRoot)
+        }
 
         menu.addItem(.separator())
         menu.addItem(item(localized("Configure AI Quotas…"), symbol: "gearshape", action: #selector(openSettingsAction)))
@@ -252,6 +323,27 @@ final class AIQuotaStatusItemController: NSObject {
     @objc private func selectDisplayMode(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let mode = MenuBarDisplayMode(rawValue: raw) else { return }
         QuotaPreferencesManager.shared.displayMode = mode
+    }
+
+    @objc private func selectMenuBarScope(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let scope = MenuBarScope(rawValue: raw) else { return }
+        QuotaPreferencesManager.shared.menuBarScope = scope
+    }
+
+    @objc private func selectPrimaryProvider(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        if raw.isEmpty {
+            QuotaPreferencesManager.shared.setPrimaryProvider(nil)
+        } else if let provider = ProviderType.allCases.first(where: { $0.id == raw }) {
+            QuotaPreferencesManager.shared.setPrimaryProvider(provider)
+        }
+    }
+
+    @objc private func selectPreferredWindow(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2,
+              let provider = ProviderType.allCases.first(where: { $0.id == pair[0] }) else { return }
+        let windowID = pair[1]
+        QuotaPreferencesManager.shared.setPreferredWindowID(windowID.isEmpty ? nil : windowID, for: provider)
     }
 
     @objc private func openSettingsAction() {

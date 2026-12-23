@@ -9,7 +9,7 @@ actor CommandCodeUsageService {
     private init() {}
 
     func fetchUsage() async -> ProviderStatus {
-        guard let token = resolveToken() else {
+        guard let token = await resolveToken() else {
             return ProviderStatus(
                 provider: .commandcode,
                 state: .notFound("Command Code Login Required"),
@@ -67,8 +67,13 @@ actor CommandCodeUsageService {
         }
     }
 
-    private func resolveToken() -> String? {
-        if let env = ProcessInfo.processInfo.environment["COMMANDCODE_API_KEY"], !env.isEmpty {
+    private func resolveToken() async -> String? {
+        let stored = await CredentialStore.shared.apiKey(for: .commandcode)
+        if !stored.isEmpty {
+            return stored
+        }
+        if let env = ProcessInfo.processInfo.environment["COMMANDCODE_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !env.isEmpty {
             return env
         }
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -77,12 +82,12 @@ actor CommandCodeUsageService {
             home.appendingPathComponent(".pi/agent/auth.json")
         ]
         for url in paths {
-            if let data = try? Data(contentsOf: url),
+            if let data = try? Data(contentsOf: url, options: .mappedIfSafe),
                let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                let token = (json["accessToken"] as? String) ?? (json["token"] as? String), !token.isEmpty {
                 return token
             }
         }
-        return Keychain.read(service: "com.joaooliveiratech.monohub.commandcode", account: "default")?.secret
+        return nil
     }
 }

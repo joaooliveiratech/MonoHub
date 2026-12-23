@@ -1,26 +1,114 @@
 import SwiftUI
 import AppKit
 
+private enum URLRouterSectionID: String, CaseIterable, Identifiable {
+    case fallback
+    case utmStripper
+    case meetings
+    case rules
+    case simulator
+
+    var id: String { rawValue }
+}
+
 struct URLRouterView: View {
     @Bindable private var router = URLRouterService.shared
     @State private var showingAddRuleSheet = false
     @State private var editingRule: URLRoutingRule?
     @State private var testURLInput = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=123456&utm_source=slack"
+    @State private var expandedSections: Set<URLRouterSectionID> = []
+    @State private var filterText = ""
 
     init() {}
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                defaultBrowserBanner
-                fallbackBrowserCard
-                utmStripperCard
-                meetingLinksCard
-                rulesCard
-                testSimulatorCard
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: localized("URL Router"),
+                subtitle: localized("Route links to specific browsers by app or domain and strip UTM tracking parameters."),
+                systemImage: "arrow.triangle.branch",
+                tint: .blue
+            ) {
+                StatusBadge(
+                    router.isDefaultBrowser ? localized("Default Browser") : localized("Not Default"),
+                    icon: router.isDefaultBrowser ? "checkmark.shield.fill" : "exclamationmark.shield.fill",
+                    color: router.isDefaultBrowser ? .green : .orange
+                )
             }
-            .padding(20)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    defaultBrowserBanner
+
+                    HubAccordionSection(
+                        title: localized("Fallback Browser"),
+                        subtitle: localized("Browser used when no custom routing rule matches an incoming link."),
+                        badgeText: router.installedBrowsers.first(where: { $0.bundleID == router.defaultBrowserBundleID })?.name,
+                        badgeColor: .blue,
+                        systemImage: "safari.fill",
+                        tint: .blue,
+                        isExpanded: $expandedSections.contains(.fallback)
+                    ) {
+                        fallbackBrowserCard
+                    }
+
+                    HubAccordionSection(
+                        title: localized("UTM & Tracker Stripper"),
+                        subtitle: localized("Automatically remove utm_*, fbclid, gclid, and other tracking query parameters."),
+                        badgeText: router.stripTrackers ? localized("Enabled") : localized("Disabled"),
+                        badgeColor: router.stripTrackers ? .green : .secondary,
+                        systemImage: "shield.lefthalf.filled",
+                        tint: .green,
+                        isExpanded: $expandedSections.contains(.utmStripper)
+                    ) {
+                        utmStripperCard
+                    }
+
+                    HubAccordionSection(
+                        title: localized("Native App & Meeting Links"),
+                        subtitle: localized("Open Zoom, Teams, Figma, Notion, and Telegram links directly in their native apps."),
+                        badgeText: localized("Native"),
+                        badgeColor: .purple,
+                        systemImage: "video.fill",
+                        tint: .purple,
+                        isExpanded: $expandedSections.contains(.meetings)
+                    ) {
+                        meetingLinksCard
+                    }
+
+                    HubAccordionSection(
+                        title: localized("Routing Rules"),
+                        subtitle: localized("Match links by source application or URL domain pattern."),
+                        badgeText: "\(router.rules.count)",
+                        badgeColor: .indigo,
+                        systemImage: "list.bullet.rectangle.portrait.fill",
+                        tint: .indigo,
+                        isExpanded: $expandedSections.contains(.rules)
+                    ) {
+                        rulesCard
+                    }
+
+                    HubAccordionSection(
+                        title: localized("Link Test Simulator"),
+                        subtitle: localized("Preview how a URL will be cleaned and which browser or app will open it."),
+                        badgeText: localized("Test"),
+                        badgeColor: .teal,
+                        systemImage: "flask.fill",
+                        tint: .teal,
+                        isExpanded: $expandedSections.contains(.simulator)
+                    ) {
+                        testSimulatorCard
+                    }
+                }
+                .padding(HubMetrics.pagePadding)
+            }
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                AccordionExpandToolbarButton(expandedSections: $expandedSections)
+            }
+        }
+        .accordionFilter($filterText)
         .sheet(isPresented: $showingAddRuleSheet) {
             RuleEditSheet(rule: nil) { newRule in
                 router.addRule(newRule)

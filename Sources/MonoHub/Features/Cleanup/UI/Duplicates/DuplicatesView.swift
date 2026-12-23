@@ -174,18 +174,15 @@ struct DuplicatesView: View {
     }
 
     private var resultsList: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(spacing: 14) {
-                    ForEach($groups) { $group in
-                        duplicateGroupCard(group: $group)
-                    }
+        ScrollView {
+            LazyVStack(spacing: 14) {
+                ForEach($groups) { $group in
+                    duplicateGroupCard(group: $group)
                 }
-                .padding(HubMetrics.pagePadding)
             }
-
-            Divider()
-
+            .padding(HubMetrics.pagePadding)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             SelectionControlBar(
                 totalCount: allItems.count,
                 selectedCount: selectedItems.count,
@@ -195,7 +192,6 @@ struct DuplicatesView: View {
                 onToggleAll: { selectAll in
                     for i in 0..<groups.count {
                         for j in 0..<groups[i].items.count {
-
                             groups[i].items[j].isSelected = selectAll ? (j > 0) : false
                         }
                     }
@@ -275,16 +271,10 @@ struct DuplicatesView: View {
 
             Text(Formatting.date(item.wrappedValue.modifiedDate))
                 .font(.caption2)
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
 
-            Button {
-                NSWorkspace.shared.activateFileViewerSelecting([item.wrappedValue.url])
-            } label: {
-                Image(systemName: "folder")
-                    .font(.system(size: 12))
-            }
-            .buttonStyle(.plain)
-            .help(localized("Reveal in Finder"))
+            RevealInFinderButton(url: item.wrappedValue.url)
         }
         .padding(.vertical, 4)
     }

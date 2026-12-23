@@ -25,20 +25,85 @@ final class AudioVolumeManager {
     private(set) var currentVolume: Float = 0.5
     private(set) var isMuted: Bool = false
 
+    /// Automatically save and restore master volume & mute per output device UID.
+    var rememberVolumePerDevice: Bool = true {
+        didSet {
+            if !AppInfo.isRunningTests {
+                UserDefaults.standard.set(rememberVolumePerDevice, forKey: Self.rememberVolumePerDeviceKey)
+            }
+        }
+    }
+
+    private(set) var savedDeviceVolumes: [String: Float] = [:]
+    private(set) var savedDeviceMutes: [String: Bool] = [:]
+
     @ObservationIgnored private(set) var isMonitoring = false
+    @ObservationIgnored private var monitoringClients: Set<String> = []
     @ObservationIgnored private var isSettingVolume = false
     @ObservationIgnored private var lastLocalVolumeWriteAt: Date = .distantPast
     @ObservationIgnored private var currentDeviceID = AudioObjectID(kAudioObjectUnknown)
+    @ObservationIgnored private var currentDeviceUID: String?
+    @ObservationIgnored private var savedNonZeroVolume: Float = 0.5
+    @ObservationIgnored private var pendingPersistTask: Task<Void, Never>?
 
-    private init() {}
+    private static let virtualMainVolumeSelector: AudioObjectPropertySelector = 0x766D7663 // 'vmvc'
+    private static let rememberVolumePerDeviceKey = "MonoHub_RememberVolumePerDevice"
+    private static let savedDeviceVolumesKey = "MonoHub_SavedOutputDeviceVolumes"
+    private static let savedDeviceMutesKey = "MonoHub_SavedOutputDeviceMutes"
+
+    private init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.rememberVolumePerDeviceKey) != nil {
+            self.rememberVolumePerDevice = defaults.bool(forKey: Self.rememberVolumePerDeviceKey)
+        } else {
+            self.rememberVolumePerDevice = true
+        }
+        if let dict = defaults.dictionary(forKey: Self.savedDeviceVolumesKey) as? [String: Double] {
+            self.savedDeviceVolumes = dict.mapValues { Self.clamped(Float($0)) }
+        }
+        if let dict = defaults.dictionary(forKey: Self.savedDeviceMutesKey) as? [String: Bool] {
+            self.savedDeviceMutes = dict
+        }
+    }
+
+    func rememberedVolume(for uid: String) -> Float? {
+        savedDeviceVolumes[uid]
+    }
+
+    func clearRememberedVolume(for uid: String) {
+        savedDeviceVolumes.removeValue(forKey: uid)
+        savedDeviceMutes.removeValue(forKey: uid)
+        persistDeviceVolumesNow()
+    }
+
+    func clearAllRememberedVolumes() {
+        savedDeviceVolumes.removeAll()
+        savedDeviceMutes.removeAll()
+        persistDeviceVolumesNow()
+    }
 
     nonisolated static func clamped(_ value: Float) -> Float {
         value.clamped(to: 0...1)
     }
 
     func startMonitoring() {
-        guard !AppInfo.isRunningTests else { return }
-        guard !isMonitoring else { return }
+        startMonitoring(client: "systemHUD")
+    }
+
+    func stopMonitoring() {
+        stopMonitoring(client: "systemHUD")
+    }
+
+    func startMonitoring(client: String) {
+        monitoringClients.insert(client)
+        guard !isMonitoring else {
+            readVolume(showHUDOnChange: false)
+            return
+        }
+        guard !AppInfo.isRunningTests else {
+            isMonitoring = true
+            return
+        }
         var defaultDevAddr = Self.defaultDeviceAddress
         AudioObjectAddPropertyListener(AudioObjectID(kAudioObjectSystemObject), &defaultDevAddr, audioHALVolumeListenerProc, nil)
         currentDeviceID = Self.defaultOutputDeviceID()
@@ -47,9 +112,13 @@ final class AudioVolumeManager {
         readVolume(showHUDOnChange: false)
     }
 
-    func stopMonitoring() {
-        guard !AppInfo.isRunningTests else { return }
-        guard isMonitoring else { return }
+    func stopMonitoring(client: String) {
+        monitoringClients.remove(client)
+        guard monitoringClients.isEmpty, isMonitoring else { return }
+        guard !AppInfo.isRunningTests else {
+            isMonitoring = false
+            return
+        }
         var defaultDevAddr = Self.defaultDeviceAddress
         _ = AudioObjectRemovePropertyListener(AudioObjectID(kAudioObjectSystemObject), &defaultDevAddr, audioHALVolumeListenerProc, nil)
         detachDeviceListeners(from: currentDeviceID)
@@ -64,8 +133,22 @@ final class AudioVolumeManager {
         defer { isSettingVolume = false }
 
         let clamped = Self.clamped(volume)
+        if clamped > 0.01 {
+            savedNonZeroVolume = clamped
+        }
         if currentVolume != clamped {
             currentVolume = clamped
+        }
+
+        if let uid = activeOutputUID() {
+            recordVolume(clamped, muted: clamped <= 0.001 ? isMuted : false, for: uid)
+        }
+
+        guard !AppInfo.isRunningTests else {
+            if isMuted && clamped > 0 {
+                isMuted = false
+            }
+            return
         }
 
         let devID = Self.defaultOutputDeviceID()
@@ -74,7 +157,7 @@ final class AudioVolumeManager {
         setHardwareVolume(clamped, on: devID)
 
         if isMuted && clamped > 0 {
-            setMuted(false, on: devID)
+            applyHardwareMute(false, on: devID)
         }
 
         if showHUD {
@@ -100,10 +183,17 @@ final class AudioVolumeManager {
     }
 
     func toggleMute() {
+        guard !isSettingVolume else { return }
         syncIfNeeded()
+        isSettingVolume = true
+        defer { isSettingVolume = false }
+
         let devID = Self.defaultOutputDeviceID()
         guard devID != kAudioObjectUnknown else { return }
-        setMuted(!isMuted, on: devID)
+        applyHardwareMute(!isMuted, on: devID)
+        if let uid = activeOutputUID() {
+            recordVolume(currentVolume, muted: isMuted, for: uid)
+        }
         let ctx = currentOutputDeviceContext()
         HUDManager.shared.showHUD(
             type: .volume,
@@ -118,16 +208,103 @@ final class AudioVolumeManager {
         readVolume(showHUDOnChange: false)
     }
 
-    func handleOutputDeviceChanged(to newDeviceID: AudioObjectID) {
-        guard !AppInfo.isRunningTests else { return }
-        guard newDeviceID != kAudioObjectUnknown else { return }
-        if isMonitoring && newDeviceID != currentDeviceID {
-            detachDeviceListeners(from: currentDeviceID)
-            currentDeviceID = newDeviceID
-            attachDeviceListeners(to: newDeviceID)
+    func handleOutputDeviceChanged(to newDeviceID: AudioObjectID, uid newUID: String? = nil) {
+        let resolvedUID = newUID ?? AudioDeviceManager.shared.availableOutputDevices.first(where: { $0.id == newDeviceID })?.uid
+
+        // Save outgoing device's last volume before switching
+        if let prevUID = currentDeviceUID, !prevUID.isEmpty, prevUID != resolvedUID {
+            recordVolume(currentVolume, muted: isMuted, for: prevUID)
         }
-        readVolume(showHUDOnChange: false)
+
+        currentDeviceUID = resolvedUID
+
+        if !AppInfo.isRunningTests {
+            guard newDeviceID != kAudioObjectUnknown else { return }
+            if isMonitoring && newDeviceID != currentDeviceID {
+                detachDeviceListeners(from: currentDeviceID)
+                currentDeviceID = newDeviceID
+                attachDeviceListeners(to: newDeviceID)
+            }
+        } else {
+            currentDeviceID = newDeviceID
+        }
+
+        // Restore remembered volume & mute for the newly active output device
+        if rememberVolumePerDevice, let uid = resolvedUID, let remembered = savedDeviceVolumes[uid] {
+            let rememberedMuted = savedDeviceMutes[uid] ?? false
+            isSettingVolume = true
+            lastLocalVolumeWriteAt = Date()
+            currentVolume = remembered
+            if remembered > 0.01 {
+                savedNonZeroVolume = remembered
+            }
+            if !AppInfo.isRunningTests {
+                setHardwareVolume(remembered, on: newDeviceID)
+                if rememberedMuted != isMuted {
+                    applyHardwareMute(rememberedMuted, on: newDeviceID)
+                }
+            } else {
+                isMuted = rememberedMuted
+            }
+            isSettingVolume = false
+            return
+        }
+
+        if !AppInfo.isRunningTests {
+            readVolume(showHUDOnChange: false)
+            if let uid = resolvedUID, !uid.isEmpty {
+                recordVolume(currentVolume, muted: isMuted, for: uid)
+            }
+        }
     }
+
+    private func activeOutputUID() -> String? {
+        if let uid = AudioDeviceManager.shared.currentOutputDevice?.uid, !uid.isEmpty {
+            return uid
+        }
+        return currentDeviceUID
+    }
+
+    private func recordVolume(_ volume: Float, muted: Bool, for uid: String) {
+        guard rememberVolumePerDevice, !uid.isEmpty else { return }
+        let clamped = Self.clamped(volume)
+        let volChanged = abs((savedDeviceVolumes[uid] ?? -1) - clamped) >= 0.005
+        let muteChanged = savedDeviceMutes[uid] != muted
+        guard volChanged || muteChanged else { return }
+        savedDeviceVolumes[uid] = clamped
+        savedDeviceMutes[uid] = muted
+        schedulePersistDeviceVolumes()
+    }
+
+    private func schedulePersistDeviceVolumes() {
+        guard !AppInfo.isRunningTests else { return }
+        pendingPersistTask?.cancel()
+        pendingPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingPersistTask = nil
+            self.persistDeviceVolumesNow()
+        }
+    }
+
+    private func persistDeviceVolumesNow() {
+        guard !AppInfo.isRunningTests else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(savedDeviceVolumes.mapValues { Double($0) }, forKey: Self.savedDeviceVolumesKey)
+        defaults.set(savedDeviceMutes, forKey: Self.savedDeviceMutesKey)
+    }
+
+#if DEBUG
+    func resetRememberedVolumesForTests() {
+        savedDeviceVolumes.removeAll()
+        savedDeviceMutes.removeAll()
+        currentDeviceUID = nil
+        currentDeviceID = AudioObjectID(kAudioObjectUnknown)
+        currentVolume = 0.5
+        isMuted = false
+        rememberVolumePerDevice = true
+    }
+#endif
 
     func handleVolumeChangedFromHAL() {
         guard isMonitoring, !isSettingVolume else { return }
@@ -173,8 +350,12 @@ final class AudioVolumeManager {
         }
     }
 
-    private func setMuted(_ muted: Bool, on devID: AudioObjectID) {
+    private func applyHardwareMute(_ muted: Bool, on devID: AudioObjectID) {
         lastLocalVolumeWriteAt = Date()
+        if muted && currentVolume > 0.01 {
+            savedNonZeroVolume = currentVolume
+        }
+
         var value: UInt32 = muted ? 1 : 0
         let size = UInt32(MemoryLayout<UInt32>.size)
         var handled = false
@@ -193,6 +374,22 @@ final class AudioVolumeManager {
                     handled = true
                 }
             }
+        }
+
+        if !handled {
+            if muted {
+                setHardwareVolume(0.0, on: devID)
+            } else {
+                let restore = savedNonZeroVolume > 0.01 ? savedNonZeroVolume : 0.5
+                setHardwareVolume(restore, on: devID)
+                if currentVolume != restore {
+                    currentVolume = restore
+                }
+            }
+        } else if !muted && currentVolume <= 0.01 {
+            let restore = savedNonZeroVolume > 0.01 ? savedNonZeroVolume : 0.5
+            setHardwareVolume(restore, on: devID)
+            currentVolume = restore
         }
 
         if isMuted != muted {
@@ -236,6 +433,9 @@ final class AudioVolumeManager {
 
         let newMuted = mutedVal == 1
         let newVolume = found ? Self.clamped(vol) : currentVolume
+        if newVolume > 0.01 {
+            savedNonZeroVolume = newVolume
+        }
         let volumeChanged = abs(currentVolume - newVolume) >= 0.005
         let muteChanged = isMuted != newMuted
         if volumeChanged {
@@ -243,6 +443,9 @@ final class AudioVolumeManager {
         }
         if muteChanged {
             isMuted = newMuted
+        }
+        if (volumeChanged || muteChanged), let uid = activeOutputUID() {
+            recordVolume(newVolume, muted: newMuted, for: uid)
         }
         if showHUDOnChange && (volumeChanged || muteChanged) {
             let ctx = currentOutputDeviceContext()
@@ -309,7 +512,7 @@ final class AudioVolumeManager {
 
     private static var virtualMainVolumeAddress: AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(
-            mSelector: AudioObjectPropertySelector(0x766D7663),
+            mSelector: virtualMainVolumeSelector,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )

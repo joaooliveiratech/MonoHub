@@ -129,17 +129,46 @@ actor ClaudeUsageService {
 
     private static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
     private static let betaHeader = "oauth-2025-04-20"
-    private static let defaultBackoff: TimeInterval = 60
+    private static let minimumCacheTTL: TimeInterval = 300.0
+    private static let backoffDefaultsKey = "MonoHub_aiQuota_claude_backoff_until"
+    private static let exponentialFloors: [TimeInterval] = [120, 300, 600, 1200, 1800]
 
-    private let http = HTTPClient(timeout: 6.0, resourceTimeout: 8.0)
+    private let http = HTTPClient.shared
     private let decoder = JSONDecoder()
 
     private var backoffUntil: Date?
+    private var consecutiveRateLimits = 0
+    private var lastSuccessStatus: ProviderStatus?
+    private var lastSuccessAt: Date?
+
+    private init() {
+        let saved = UserDefaults.standard.double(forKey: Self.backoffDefaultsKey)
+        if saved > Date().timeIntervalSince1970 {
+            backoffUntil = Date(timeIntervalSince1970: saved)
+        }
+    }
 
     func fetchUsage(force: Bool = false) async -> ProviderStatus {
-        if force {
-            backoffUntil = nil
+        let now = Date()
+
+        // Respect active HTTP 429 cooldown even on forced refreshes to prevent self-sustaining 429 loops
+        if let backoffUntil, backoffUntil > now {
+            if let cached = lastSuccessStatus {
+                return cachedWithRateLimitNote(cached, nextAttempt: backoffUntil)
+            }
+            if case .found(let credential) = await CredentialStore.shared.claudeCredential(forceReload: false) {
+                return rateLimitedStatus(credential: credential)
+            }
         }
+
+        // Cache successful responses for 5 minutes to stay well under Anthropic's strict metadata rate limit
+        if !force,
+           let cached = lastSuccessStatus,
+           let lastSuccessAt,
+           now.timeIntervalSince(lastSuccessAt) < Self.minimumCacheTTL {
+            return cached
+        }
+
         switch await CredentialStore.shared.claudeCredential(forceReload: force) {
         case .missing, .needsKeychainApproval:
             return ProviderStatus(
@@ -158,6 +187,9 @@ actor ClaudeUsageService {
 
     private func requestUsage(with credential: ClaudeCredential, retryingAfterReload: Bool) async -> ProviderStatus {
         if let backoffUntil, backoffUntil > Date() {
+            if let cached = lastSuccessStatus {
+                return cachedWithRateLimitNote(cached, nextAttempt: backoffUntil)
+            }
             return rateLimitedStatus(credential: credential)
         }
         guard !credential.isExpired else {
@@ -175,17 +207,17 @@ actor ClaudeUsageService {
 
             switch response.statusCode {
             case 200:
-                backoffUntil = nil
-                return Self.decodeUsage(data, credential: credential, decoder: decoder)
+                clearBackoff()
+                let decoded = Self.decodeUsage(data, credential: credential, decoder: decoder)
+                if decoded.hasReading {
+                    lastSuccessStatus = decoded
+                    lastSuccessAt = Date()
+                }
+                return decoded
 
             case 401, 403:
                 await CredentialStore.shared.invalidateClaudeCache()
                 if retryingAfterReload {
-
-                    if let reloaded = await CredentialStore.shared.reloadClaudeFromLiveSources(excludingToken: credential.accessToken) {
-                        return await requestUsage(with: reloaded, retryingAfterReload: false)
-                    }
-
                     if let renewed = await CredentialStore.shared.refreshSessionIfNeeded(for: credential) {
                         return await requestUsage(with: renewed, retryingAfterReload: false)
                     }
@@ -193,8 +225,14 @@ actor ClaudeUsageService {
                 return expiredStatus(credential: credential)
 
             case 429:
-                let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-                backoffUntil = Date().addingTimeInterval(max(30, retryAfter ?? Self.defaultBackoff))
+                let retryHeader = response.value(forHTTPHeaderField: "Retry-After")
+                let parsedRetry = Self.parseRetryAfter(retryHeader)
+                let delay = nextBackoffDelay(retryAfterHeader: parsedRetry)
+                let until = Date().addingTimeInterval(delay)
+                setBackoff(until)
+                if let cached = lastSuccessStatus {
+                    return cachedWithRateLimitNote(cached, nextAttempt: until)
+                }
                 return rateLimitedStatus(credential: credential)
 
             default:
@@ -233,6 +271,35 @@ actor ClaudeUsageService {
         )
     }
 
+    private func nextBackoffDelay(retryAfterHeader: TimeInterval?) -> TimeInterval {
+        let index = min(consecutiveRateLimits, Self.exponentialFloors.count - 1)
+        consecutiveRateLimits += 1
+        let floor = Self.exponentialFloors[index]
+        let jitter = Double.random(in: 5.0...20.0)
+        // Ignore Anthropic's `retry-after: 0` trap; always enforce at least the exponential floor
+        let serverHint = (retryAfterHeader ?? 0) > floor ? (retryAfterHeader ?? floor) : floor
+        return min(serverHint + jitter, 3600.0)
+    }
+
+    private func setBackoff(_ until: Date) {
+        backoffUntil = until
+        UserDefaults.standard.set(until.timeIntervalSince1970, forKey: Self.backoffDefaultsKey)
+    }
+
+    private func clearBackoff() {
+        backoffUntil = nil
+        consecutiveRateLimits = 0
+        UserDefaults.standard.removeObject(forKey: Self.backoffDefaultsKey)
+    }
+
+    private func cachedWithRateLimitNote(_ cached: ProviderStatus, nextAttempt: Date) -> ProviderStatus {
+        var copy = cached
+        copy.state = .warning("Cached")
+        copy.errorMessage = nil
+        copy.actionSuggestion = "Next sync \(nextAttempt.formatted(date: .omitted, time: .shortened))."
+        return copy
+    }
+
     private func rateLimitedStatus(credential: ClaudeCredential) -> ProviderStatus {
         ProviderStatus(
             provider: .claude,
@@ -244,6 +311,21 @@ actor ClaudeUsageService {
             accountDetail: credential.accountDetail,
             lastUpdated: Date()
         )
+    }
+
+    nonisolated static func parseRetryAfter(_ header: String?) -> TimeInterval? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let seconds = TimeInterval(raw) {
+            return seconds
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        if let date = formatter.date(from: raw) {
+            return max(0, date.timeIntervalSinceNow)
+        }
+        return nil
     }
 
     nonisolated static func normalizeResetDate(_ date: Date?) -> Date? {
@@ -351,6 +433,17 @@ actor ClaudeUsageService {
                     .init(label: "Used this month", amount: usedDollars),
                     .init(label: "Monthly limit", amount: limitDollars)
                 ]
+            )
+        }
+
+        if windows.isEmpty && balance == nil {
+            return ProviderStatus(
+                provider: .claude,
+                state: .error("Unreadable Response"),
+                planName: credential.plan,
+                authSource: credential.sourceLabel,
+                errorMessage: "Anthropic's usage payload contained no readable quota windows.",
+                lastUpdated: Date()
             )
         }
 

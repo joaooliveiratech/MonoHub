@@ -17,6 +17,7 @@ final class CleanupListModel<Item: CleanupListItem> {
     private(set) var progress = ScanProgress(message: "")
     private(set) var isRemoving = false
     private(set) var pendingRemoval: [Item] = []
+    private(set) var pendingDeletionModeOverride: DeletionMode?
     var isConfirming = false
     var lastResult: ExecutionResult?
     var showsResult = false
@@ -107,11 +108,16 @@ final class CleanupListModel<Item: CleanupListItem> {
         pendingRemoval.reduce(0) { $0 + $1.itemSize }
     }
 
-    func requestRemoval(_ requested: [Item]? = nil) {
+    var effectiveDeletionMode: DeletionMode {
+        pendingDeletionModeOverride ?? CleanupOptions.current.deletionMode
+    }
+
+    func requestRemoval(_ requested: [Item]? = nil, deletionMode: DeletionMode? = nil) {
         let targets = requested ?? selectedItems
         guard !targets.isEmpty, !isRemoving else { return }
         pendingRemoval = targets
-        if CleanupOptions.requiresConfirmation {
+        pendingDeletionModeOverride = deletionMode
+        if CleanupOptions.requiresConfirmation || deletionMode == .deletePermanently {
             isConfirming = true
         } else {
             confirmRemoval()
@@ -121,14 +127,20 @@ final class CleanupListModel<Item: CleanupListItem> {
     func cancelRemoval() {
         isConfirming = false
         pendingRemoval = []
+        pendingDeletionModeOverride = nil
     }
 
     func confirmRemoval() {
         isConfirming = false
         let targets = pendingRemoval
+        let modeOverride = pendingDeletionModeOverride
         pendingRemoval = []
+        pendingDeletionModeOverride = nil
         guard !targets.isEmpty else { return }
-        let options = CleanupOptions.current
+        var options = CleanupOptions.current
+        if let modeOverride {
+            options.deletionMode = modeOverride
+        }
         let remover = self.remover
         isRemoving = true
         Task {
@@ -155,7 +167,7 @@ struct CleanupStartView: View {
     let title: String
     let systemImage: String
     let description: String
-    var actionTitle: String = "Analisar"
+    var actionTitle: String = localized("Scan")
     let action: () -> Void
 
     var body: some View {
@@ -191,12 +203,12 @@ struct CleanupProgressView: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: 420)
             if let total = progress.total {
-                Text("\(progress.completed) de \(total)")
+                Text(localized("%d of %d", progress.completed, total))
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
             }
-            Button("Cancelar", action: onCancel)
+            Button(localized("Cancel"), action: onCancel)
                 .controlSize(.small)
         }
         .padding()
@@ -334,7 +346,7 @@ extension View {
                 subtitle: "\(model.pendingRemoval.count) \(model.pendingRemoval.count == 1 ? localized("item") : localized("items")) · \(Formatting.bytes(model.pendingBytes))",
                 confirmationItems: model.confirmationItems,
                 confirmActionTitle: actionTitle,
-                note: CleanupOptions.current.deletionMode.confirmationNote,
+                note: model.effectiveDeletionMode.confirmationNote,
                 onConfirm: { model.confirmRemoval() },
                 onCancel: { model.cancelRemoval() }
             )

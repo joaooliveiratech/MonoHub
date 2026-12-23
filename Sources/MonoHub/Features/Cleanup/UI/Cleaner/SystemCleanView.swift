@@ -15,31 +15,37 @@ final class SystemCleanModel {
     var isConfirming = false
     var lastResult: ExecutionResult?
     var showsResult = false
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
 
-    func scan() async {
+    func startScan() {
+        scanTask?.cancel()
         phase = .scanning
         groups = []
         selection = []
         expandedItems = []
         progress = ScanProgress(message: localized("Preparing scan…"))
+
         let reporter = ProgressReporter { [weak self] update in
             Task { @MainActor [weak self] in
                 guard let self, self.phase == .scanning else { return }
                 self.progress = update
             }
         }
-        let found = await SystemCleanEngine.scanCategories(progress: reporter)
-        guard !Task.isCancelled else {
-            phase = .idle
-            return
+
+        scanTask = Task { [weak self] in
+            let found = await SystemCleanEngine.scanCategories(progress: reporter)
+            guard !Task.isCancelled, let self else { return }
+            self.groups = found
+            self.phase = .loaded
+            self.scanTask = nil
         }
-        groups = found
-        phase = .loaded
     }
 
     func cancelScan() {
+        scanTask?.cancel()
+        scanTask = nil
         if phase == .scanning {
-            phase = .idle
+            phase = groups.isEmpty ? .idle : .loaded
         }
     }
 
@@ -146,7 +152,7 @@ final class SystemCleanModel {
             items.flatMap { item in
                 item.members.map { member in
                     ConfirmationItem(
-                        name: item.isCluster ? "\(item.name) · \(member.url.lastPathComponent)" : "\(type.rawValue) · \(item.name)",
+                        name: item.isCluster ? "\(item.name) · \(member.url.lastPathComponent)" : "\(type.title) · \(item.name)",
                         path: item.customIcon != nil ? "\(localized("APFS Local Snapshot")) · \(item.name)" : member.url.path,
                         size: Formatting.bytes(member.size)
                     )
@@ -176,9 +182,32 @@ final class SystemCleanModel {
 
     private func apply(_ report: RemovalReport) {
         let removed = Set(report.removedURLs.map(\.standardizedFileURL))
+        let updatedSizes = report.updatedSizes
+        let newlyTrashed = report.trashedItems
         groups = groups.map { group in
             var copy = group
-            copy.items = group.items.compactMap { $0.removing(removed) }
+            copy.items = group.items.compactMap { item -> CleanSubItem? in
+                guard let remaining = item.removing(removed) else { return nil }
+                if let newSize = updatedSizes[remaining.url.standardizedFileURL] {
+                    return remaining.updatingSize(newSize)
+                }
+                return remaining
+            }
+            if copy.type == .trash && !newlyTrashed.isEmpty {
+                var existingPaths = Set(copy.items.map { $0.url.standardizedFileURL.path })
+                for trashed in newlyTrashed {
+                    let path = trashed.url.standardizedFileURL.path
+                    guard existingPaths.insert(path).inserted else { continue }
+                    copy.items.append(
+                        CleanSubItem(
+                            name: trashed.url.lastPathComponent,
+                            url: trashed.url,
+                            size: trashed.size
+                        )
+                    )
+                }
+                copy.items.sort { $0.size > $1.size }
+            }
             return copy
         }
         selection.formIntersection(Set(groups.flatMap { $0.items.map(\.id) }))
@@ -209,7 +238,6 @@ private enum CleanRow: Identifiable {
 
 struct SystemCleanView: View {
     @State private var model = SystemCleanModel()
-    @State private var scanRequest: UUID?
     @State private var searchText = ""
 
     init() {}
@@ -239,7 +267,7 @@ struct SystemCleanView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        scanRequest = UUID()
+                        model.startScan()
                     } label: {
                         Label(localized("Scan"), systemImage: "arrow.clockwise")
                     }
@@ -248,9 +276,8 @@ struct SystemCleanView: View {
                 }
             }
             .searchable(text: $searchText, placement: .toolbar, prompt: localized("Filter caches and folders"))
-            .task(id: scanRequest) {
-                guard scanRequest != nil else { return }
-                await model.scan()
+            .onDisappear {
+                model.cancelScan()
             }
             .onChange(of: searchText) { _, query in
                 guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
@@ -297,12 +324,11 @@ struct SystemCleanView: View {
                 systemImage: "sparkles",
                 description: localized("Scans for app and browser caches, logs, crash reports, developer caches, forgotten installers, temporary files, and Trash. Nothing is selected by default.")
             ) {
-                scanRequest = UUID()
+                model.startScan()
             }
         case .scanning:
             CleanupProgressView(progress: model.progress) {
                 model.cancelScan()
-                scanRequest = nil
             }
         case .loaded:
             categoryList
@@ -464,7 +490,13 @@ private struct CleanCategoryRow: View {
         }
         .padding(.horizontal, CleanLayout.horizontalPadding)
         .padding(.vertical, 9)
-        .background(isHovered ? AnyShapeStyle(.quaternary.opacity(0.5)) : AnyShapeStyle(.clear))
+        .background {
+            if isHovered {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.quaternary.opacity(0.55))
+                    .padding(.horizontal, 6)
+            }
+        }
         .overlay(alignment: .bottom) {
             Divider().padding(.leading, CleanLayout.itemIndent)
         }
@@ -485,13 +517,13 @@ private struct CleanSubItemRow: View {
             return localized("APFS Local Snapshot")
         }
         guard item.isCluster else { return item.url.path }
-        return "\(item.members.count) itens em \(item.url.deletingLastPathComponent().path)"
+        return localized("%d items in %@", item.members.count, item.url.deletingLastPathComponent().path)
     }
 
     var body: some View {
         HStack(spacing: CleanLayout.rowSpacing) {
             TriStateCheckbox(state: isSelected ? .on : .off, action: onToggleSelection)
-                .accessibilityLabel("Selecionar \(item.name)")
+                .accessibilityLabel(localized("Select %@", item.name))
 
             Button(action: item.isCluster ? onToggleExpansion : onToggleSelection) {
                 HStack(spacing: CleanLayout.rowSpacing) {

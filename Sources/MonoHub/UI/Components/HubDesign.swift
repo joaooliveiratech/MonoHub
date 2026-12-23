@@ -45,6 +45,7 @@ struct HubFloatingBarModifier: ViewModifier {
                 content.glassEffect(.regular, in: Capsule())
             }
         }
+        .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 10)
@@ -111,9 +112,10 @@ struct StatusBadge: View {
                 .lineLimit(1)
         }
         .font(.caption.weight(.medium))
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
-        .background(color.opacity(0.14), in: Capsule())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2.5)
+        .background(color.opacity(0.13), in: Capsule())
+        .overlay(Capsule().strokeBorder(color.opacity(0.22), lineWidth: 0.5))
         .foregroundStyle(color)
         .fixedSize(horizontal: true, vertical: false)
     }

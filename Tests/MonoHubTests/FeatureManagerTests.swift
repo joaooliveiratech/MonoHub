@@ -12,12 +12,13 @@ struct FeatureManagerTests {
         return defaults
     }
 
-    @Test("Every feature except External Displays starts enabled on a fresh install")
+    @Test("Every feature except External Displays and Live Wallpapers starts enabled on a fresh install")
     func defaultsToEnabled() {
         let manager = FeatureManager(defaults: makeDefaults())
-        let expected = Set(HubFeature.allCases.filter { $0 != .displayControl })
+        let expected = Set(HubFeature.allCases.filter { $0 != .displayControl && $0 != .liveWallpaper })
         #expect(manager.enabledFeatures == expected)
         #expect(!manager.isEnabled(.displayControl))
+        #expect(!manager.isEnabled(.liveWallpaper))
     }
 
     @Test("External Displays is opt-in and stays off unless explicitly enabled")

@@ -67,7 +67,9 @@ final class NotchWindowController {
     var expandedScreens: Set<String> = [] {
         didSet {
             if expandedScreens.isEmpty != oldValue.isEmpty {
+                IdleInteractionMonitor.shared.syncInteractionMonitors()
                 IdleInteractionMonitor.shared.syncRenderTimer()
+                MenuBarSafeAreaMonitor.shared.syncPolling()
             }
         }
     }
@@ -109,20 +111,17 @@ final class NotchWindowController {
     @ObservationIgnored private var localScrollMonitor: Any?
     @ObservationIgnored private var globalScrollMonitor: Any?
 
+    var isActive: Bool { isRunning }
+
     private init() {}
 
     func start() {
         guard !isRunning else { return }
         isRunning = true
+        defer { MenuBarSafeAreaMonitor.shared.sync() }
 
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            MainActor.assumeIsolated {
-                NotchWindowController.shared.refreshWindows()
-            }
+        DisplayManager.shared.onDisplaysChanged = { [weak self] in
+            self?.refreshWindows()
         }
 
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -246,6 +245,7 @@ final class NotchWindowController {
         isRunning = false
         layoutTask?.cancel()
         layoutTask = nil
+        DisplayManager.shared.onDisplaysChanged = nil
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
@@ -287,6 +287,7 @@ final class NotchWindowController {
         }
         AppExclusionManager.shared.onSuppressionChange = nil
         setScrollMonitoring(false)
+        MenuBarSafeAreaMonitor.shared.sync()
         expandedScreens.removeAll()
         for panel in windows.values {
             panel.contentView = nil
@@ -317,6 +318,10 @@ final class NotchWindowController {
             MediaPlaybackManager.shared.handleDisplayWake()
             refreshWindows()
         }
+        TimerManager.shared.handleDisplaySleep(asleep)
+        ClipboardManager.shared.syncPollingState()
+        SystemHUDInterceptor.shared.setPaused(asleep || AppExclusionManager.shared.isSuppressed)
+        MenuBarSafeAreaMonitor.shared.sync()
         NotchFeature.syncDynamicAudience()
         AudioDeviceManager.shared.syncMeteringState()
         SystemMonitorEngine.shared.reloadConfiguration()
@@ -373,10 +378,12 @@ final class NotchWindowController {
 
             let geom = DisplayManager.calculateGeometry(for: screen, preferences: NotchPreferences.shared)
             let metrics = LiveActivityCenter.shared.metrics(for: geom)
+            let earRadius = geom.hasHardwareNotch ? NotchPreferences.shared.closedTopCornerRadius : 0
+            let fullWidth = metrics.width + earRadius * 2
             var activeRect = CGRect(
-                x: screen.frame.midX - metrics.width / 2,
+                x: screen.frame.midX - fullWidth / 2,
                 y: screen.frame.maxY - metrics.height,
-                width: metrics.width,
+                width: fullWidth,
                 height: metrics.height
             ).insetBy(dx: -14, dy: -8)
             if metrics.hasBubble {
@@ -421,6 +428,9 @@ final class NotchWindowController {
                 panel.orderFrontRegardless()
             }
         }
+        ClipboardManager.shared.syncPollingState()
+        SystemHUDInterceptor.shared.setPaused(suppressed || isDisplayAsleep)
+        MenuBarSafeAreaMonitor.shared.sync()
         NotchFeature.syncDynamicAudience()
         SystemMonitorEngine.shared.reloadConfiguration()
     }
@@ -458,7 +468,7 @@ final class NotchWindowController {
             if panel.frame != windowFrame {
                 panel.setFrame(windowFrame, display: true)
             }
-            if suppressed {
+            if suppressed || isDisplayAsleep {
                 panel.orderOut(nil)
             } else {
                 panel.orderFrontRegardless()
@@ -485,10 +495,10 @@ final class NotchWindowController {
             }
         )
 
-        let hostingView = NotchHostingView(rootView: NotchContainerView(screen: screen, isExpanded: isExpandedBinding))
-        hostingView.hitTester = { [weak hostingView, weak screen] point in
-            guard let hostingView, let screen, !AppExclusionManager.shared.isSuppressed else { return false }
-            return NotchWindowController.hitTest(point: point, in: hostingView.bounds.size, screen: screen, screenID: screenID)
+        let hostingView = NotchHostingView(rootView: NotchContainerView(screenID: screenID, isExpanded: isExpandedBinding))
+        hostingView.hitTester = { [weak hostingView] point in
+            guard let hostingView, !AppExclusionManager.shared.isSuppressed else { return false }
+            return NotchWindowController.hitTest(point: point, in: hostingView.bounds.size, screenID: screenID)
         }
         hostingView.sizingOptions = []
         panel.contentView = hostingView
@@ -496,23 +506,25 @@ final class NotchWindowController {
         return panel
     }
 
-    private static func hitTest(point: NSPoint, in canvas: CGSize, screen: NSScreen, screenID: String) -> Bool {
+    private static func hitTest(point: NSPoint, in canvas: CGSize, screenID: String) -> Bool {
         let controller = NotchWindowController.shared
         guard !controller.isDisplayAsleep else { return false }
 
         let isExpanded = controller.expandedScreens.contains(screenID)
-        if !isExpanded && point.y < canvas.height - 110 {
+        let isQuickDrop = !isExpanded && QuickDropManager.shared.isDropPanelVisible
+        if !isExpanded && !isQuickDrop && point.y < canvas.height - 110 {
             return false
         }
 
         let prefs = NotchPreferences.shared
-        let geometry = DisplayManager.calculateGeometry(for: screen, preferences: prefs)
+        let geometry = DisplayManager.shared.geometry(for: screenID, preferences: prefs)
         let metrics = LiveActivityCenter.shared.metrics(for: geometry)
         let earRadius = isExpanded ? NotchTheme.expandedEarRadius : (geometry.hasHardwareNotch ? prefs.closedTopCornerRadius : 0)
-        let width = (isExpanded ? prefs.openNotchWidth : metrics.width) + earRadius * 2
-        let effectiveHeaderHeight: CGFloat = (geometry.hasHardwareNotch && prefs.hardwareNotchTabBarStyle == .splitEars)
-            ? max(geometry.notchHeight, 36)
-            : geometry.expandedHeaderHeight
+        let baseWidth: CGFloat = isExpanded
+            ? prefs.openNotchWidth
+            : (isQuickDrop ? max(metrics.width, QuickDropManager.panelWidth) : metrics.width)
+        let width = baseWidth + earRadius * 2
+        let effectiveHeaderHeight = geometry.effectiveHeaderHeight(tabBarStyle: prefs.hardwareNotchTabBarStyle)
         let tabHeight = prefs.effectiveExpandedHeight(for: prefs.resolvedActiveTab, headerHeight: effectiveHeaderHeight)
         let effectiveHeight: CGFloat = {
             if isExpanded {
@@ -520,6 +532,9 @@ final class NotchWindowController {
                     return max(tabHeight, controller.previousExpandedHeight)
                 }
                 return tabHeight
+            }
+            if isQuickDrop {
+                return metrics.baseHeight + QuickDropManager.panelHeight
             }
             return metrics.height
         }()

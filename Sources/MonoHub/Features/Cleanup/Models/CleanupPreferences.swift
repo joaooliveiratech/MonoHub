@@ -15,6 +15,8 @@ final class CleanupPreferences {
         static let devScanPaths = "MonoHub_devScanPaths"
         static let projectScanMaxDepth = "MonoHub_projectScanMaxDepth"
         static let projectArtifactAgeDays = "MonoHub_projectArtifactAgeDays"
+        static let uninstallerRunningOnly = "MonoHub_uninstallerRunningOnly"
+        static let uninstallerHideSystemApps = "MonoHub_uninstallerHideSystemApps"
     }
 
     var moveToTrashInsteadOfDelete: Bool {
@@ -45,6 +47,14 @@ final class CleanupPreferences {
         didSet { defaults.set(projectArtifactAgeDays, forKey: Keys.projectArtifactAgeDays) }
     }
 
+    var uninstallerRunningOnly: Bool {
+        didSet { defaults.set(uninstallerRunningOnly, forKey: Keys.uninstallerRunningOnly) }
+    }
+
+    var uninstallerHideSystemApps: Bool {
+        didSet { defaults.set(uninstallerHideSystemApps, forKey: Keys.uninstallerHideSystemApps) }
+    }
+
     private init() {
         self.moveToTrashInsteadOfDelete = defaults.object(forKey: Keys.moveToTrash) == nil ? true : defaults.bool(forKey: Keys.moveToTrash)
         self.confirmBeforeDeleting = defaults.object(forKey: Keys.confirmBeforeDeleting) == nil ? true : defaults.bool(forKey: Keys.confirmBeforeDeleting)
@@ -65,6 +75,10 @@ final class CleanupPreferences {
         self.projectScanMaxDepth = storedDepth > 0 ? storedDepth : 4
 
         self.projectArtifactAgeDays = defaults.integer(forKey: Keys.projectArtifactAgeDays)
+        self.uninstallerRunningOnly = defaults.bool(forKey: Keys.uninstallerRunningOnly)
+        self.uninstallerHideSystemApps = defaults.object(forKey: Keys.uninstallerHideSystemApps) == nil
+            ? true
+            : defaults.bool(forKey: Keys.uninstallerHideSystemApps)
     }
 
     func addDevPath(_ path: String) {

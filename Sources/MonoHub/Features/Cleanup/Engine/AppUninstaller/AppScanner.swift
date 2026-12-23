@@ -100,19 +100,39 @@ nonisolated enum AppScanner {
         return bundles
     }
 
+    static func isSystemAppBundle(at url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        let resolved = standardized.resolvingSymlinksInPath()
+        if standardized.path.hasPrefix("/System/") || resolved.path.hasPrefix("/System/") {
+            return true
+        }
+        if standardized.path.hasPrefix("/Applications/Utilities/") || resolved.path.hasPrefix("/Applications/Utilities/") {
+            return true
+        }
+        var st = stat()
+        if lstat(resolved.path, &st) == 0 {
+            let protectedFlags = UInt32(SF_RESTRICTED) | UInt32(SF_IMMUTABLE)
+            if (st.st_flags & protectedFlags) != 0 {
+                return true
+            }
+        }
+        return false
+    }
+
     @concurrent
     static func scanInstalledApps(running: [RunningAppSnapshot]) async -> [AppItem] {
         let fileManager = FileManager.default
         let runningIdentifiers = Set(running.map(\.bundleIdentifier).filter { !$0.isEmpty })
         let runningPaths = Set(running.map(\.bundlePath).filter { !$0.isEmpty })
-        var seenPaths = Set<String>()
+        var seenResolvedPaths = Set<String>()
         var items: [AppItem] = []
 
         for directory in applicationDirectories {
             for url in appBundles(in: directory, fileManager: fileManager) {
                 if Task.isCancelled { return [] }
                 let standardized = url.standardizedFileURL
-                guard seenPaths.insert(standardized.path).inserted else { continue }
+                let resolved = standardized.resolvingSymlinksInPath()
+                guard seenResolvedPaths.insert(resolved.path).inserted else { continue }
                 let info = Bundle(url: standardized)?.infoDictionary
                 let identifier = (info?["CFBundleIdentifier"] as? String) ?? ""
                 let name = (info?["CFBundleDisplayName"] as? String)
@@ -121,13 +141,16 @@ nonisolated enum AppScanner {
                 let version = (info?["CFBundleShortVersionString"] as? String)
                     ?? (info?["CFBundleVersion"] as? String)
                     ?? "—"
+                let isSystem = isSystemAppBundle(at: standardized)
                 items.append(AppItem(
                     name: name,
                     bundleIdentifier: identifier,
                     bundleURL: standardized,
                     version: version,
-                    isSystemApp: standardized.path.hasPrefix("/System/"),
-                    isRunning: runningPaths.contains(standardized.path) || (!identifier.isEmpty && runningIdentifiers.contains(identifier))
+                    isSystemApp: isSystem,
+                    isRunning: runningPaths.contains(standardized.path)
+                        || runningPaths.contains(resolved.path)
+                        || (!identifier.isEmpty && runningIdentifiers.contains(identifier))
                 ))
             }
         }

@@ -80,8 +80,11 @@ enum TileCalculation {
             return options.marginOnMaximize ? usable : base
 
         case .almostMaximize:
-            let inset = (1 - options.almostMaximizeRatio.clamped(to: 0.5...1)) / 2
-            return usable.insetBy(dx: usable.width * inset, dy: usable.height * inset)
+            let bounds = options.marginOnMaximize ? usable : base
+            let ratio = options.almostMaximizeRatio.clamped(to: 0.5...1)
+            let width = bounds.width * ratio
+            let x = bounds.minX + (bounds.width - width) / 2.0
+            return CGRect(x: x, y: bounds.minY, width: width, height: bounds.height)
 
         case .maximizeHeight:
             return CGRect(x: currentFrame.origin.x, y: usable.minY, width: currentFrame.width, height: usable.height)

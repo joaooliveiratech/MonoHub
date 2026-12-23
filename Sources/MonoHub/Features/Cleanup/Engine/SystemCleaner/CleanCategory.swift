@@ -181,6 +181,20 @@ nonisolated struct CleanSubItem: Identifiable, Sendable, Equatable {
         )
     }
 
+    func updatingSize(_ newSize: Int64) -> CleanSubItem {
+        CleanSubItem(
+            id: id,
+            name: name,
+            friendlyName: friendlyName,
+            isAppRunning: isAppRunning,
+            customIcon: customIcon,
+            url: url,
+            members: isCluster ? members : [CleanMember(url: url, size: newSize)],
+            size: newSize,
+            isSelected: isSelected
+        )
+    }
+
     init(
         id: UUID = UUID(),
         name: String,

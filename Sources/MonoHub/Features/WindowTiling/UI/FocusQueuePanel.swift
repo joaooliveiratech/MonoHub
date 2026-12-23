@@ -299,6 +299,10 @@ enum FocusAppIconCache {
         cache[pid] = image
         return image
     }
+
+    static func clear() {
+        cache.removeAll()
+    }
 }
 
 struct FocusAppIconView: View {

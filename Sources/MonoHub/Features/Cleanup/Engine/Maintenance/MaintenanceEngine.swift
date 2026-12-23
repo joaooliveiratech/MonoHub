@@ -92,9 +92,9 @@ nonisolated final class MaintenanceEngine: Sendable {
             ),
             MaintenanceTask(
                 id: "run_periodic_scripts",
-                title: localized("Run Periodic Maintenance Scripts"),
-                description: localized("Executes macOS daily, weekly, and monthly system maintenance routines."),
-                whenToUse: localized("For routine operating system hygiene, log rotation, and Unix subsystem maintenance."),
+                title: localized("Rotate System Logs"),
+                description: localized("Runs macOS newsyslog to rotate and archive system log files."),
+                whenToUse: localized("For routine operating system hygiene and keeping system logs compact on macOS 27."),
                 category: localized("System"),
                 systemIcon: "wrench.and.screwdriver",
                 requiresAdministrator: true
@@ -153,7 +153,7 @@ nonisolated final class MaintenanceEngine: Sendable {
         case "thin_timemachine_snapshots":
             return [.administrator(shellCommand: "/usr/bin/tmutil thinlocalsnapshots / 10000000000 4")]
         case "run_periodic_scripts":
-            return [.administrator(shellCommand: "/usr/sbin/periodic daily weekly monthly")]
+            return [.administrator(shellCommand: "/usr/sbin/newsyslog")]
         case "clear_font_cache":
             return [.run(executable: "/usr/bin/atsutil", arguments: ["databases", "-removeUser"])]
         case "rebuild_mail_index":
@@ -203,7 +203,7 @@ nonisolated final class MaintenanceEngine: Sendable {
             }
             let target = RemovalTarget(url: url, size: 0, allowedRoots: [caches])
             switch SafeFileRemover.remove(target, mode: options.deletionMode) {
-            case .removed: return MaintenanceOutcome(success: true, message: localized("Cache removed"))
+            case .removed(_): return MaintenanceOutcome(success: true, message: localized("Cache removed"))
             case .missing: return MaintenanceOutcome(success: true, message: localized("Nothing to clean"))
             case .refused(let reason), .failed(let reason): return MaintenanceOutcome(success: false, message: reason)
             }

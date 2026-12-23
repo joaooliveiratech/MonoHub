@@ -9,7 +9,7 @@ nonisolated enum TileSide: Sendable {
 }
 
 nonisolated enum HotkeyAction: Sendable {
-    case open(appOnly: Bool)
+    case open(appOnly: Bool, forward: Bool = true)
     case cycle(forward: Bool)
     case confirm
     case cancel

@@ -7,6 +7,7 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case ports = "Portas de Rede"
     case battery = "Saúde da Bateria"
     case displayControl = "Monitores Externos"
+    case liveWallpaper = "Papéis de Parede Animados"
     case menuBar = "Barra de Menus"
     case aiQuota = "Cotas de IA"
     case notch = "Notch Dinâmico"
@@ -40,6 +41,7 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         case .ports: return localized("Network Ports")
         case .battery: return localized("Battery Health")
         case .displayControl: return localized("External Displays")
+        case .liveWallpaper: return localized("Live Wallpapers")
         case .menuBar: return localized("Menu Bar")
         case .aiQuota: return localized("AI Quotas")
         case .notch: return localized("Dynamic Notch")
@@ -73,6 +75,7 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         case .ports: return "network"
         case .battery: return "battery.100"
         case .displayControl: return "display"
+        case .liveWallpaper: return "sparkles.tv"
         case .menuBar: return "menubar.rectangle"
         case .aiQuota: return AIQuotaStyle.symbol
         case .notch: return "rectangle.topthird.inset.filled"
@@ -106,6 +109,7 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         case .ports: return .cyan
         case .battery: return .green
         case .displayControl: return .blue
+        case .liveWallpaper: return .indigo
         case .menuBar: return .indigo
         case .aiQuota: return AIQuotaStyle.tint
         case .notch: return .pink
@@ -152,7 +156,7 @@ struct SidebarView: View {
             }
 
             section(localized("Monitoring"), items: [.monitor, .ports, .battery, .displayControl, .menuBar, .aiQuota])
-            section(localized("Productivity"), items: [.audioControl, .bluetoothQuickConnect, .urlRouter, .snippets, .notch, .windowSwitcher, .windowTiling, .screenshot, .mediaConverter])
+            section(localized("Productivity"), items: [.audioControl, .bluetoothQuickConnect, .urlRouter, .snippets, .notch, .windowSwitcher, .windowTiling, .screenshot, .mediaConverter, .liveWallpaper])
             section(localized("Cleanup"), items: [.uninstaller, .orphans, .cleaner, .purge, .env, .dupes, .disk])
             section(localized("Maintenance"), items: [.startup, .maintenance, .history])
 

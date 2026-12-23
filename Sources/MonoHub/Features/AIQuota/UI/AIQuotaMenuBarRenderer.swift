@@ -38,30 +38,59 @@ enum AIQuotaMenuBarRenderer {
             let growth = height / MenuBarRenderer.baseHeight - 1
             ringDiameter = (min(height - 4, 18) * 2).rounded() / 2
             ringLine = 1.75
-            ringGlyph = (ringDiameter * 0.56 * 2).rounded() / 2
-            stackedGlyph = ((11 + growth * 4) * 2).rounded() / 2
+            ringGlyph = (ringDiameter * 0.58 * 2).rounded() / 2
+            stackedGlyph = ((11.5 + growth * 4) * 2).rounded() / 2
             valueFont = .monospacedDigitSystemFont(ofSize: (12 + growth * 2).rounded(), weight: .medium)
             stackedValueFont = .monospacedDigitSystemFont(ofSize: (10 + growth * 2).rounded(), weight: .semibold)
             stackedLabelFont = .systemFont(ofSize: (7.5 + growth * 1.5), weight: .semibold)
             spacing = 4
-            lineGap = 1.5 + growth * 2
+            lineGap = 1.25 + growth * 2
+        }
+    }
+
+    static func visibleProviders() -> [ProviderType] {
+        let prefs = QuotaPreferencesManager.shared
+        let quota = QuotaManager.shared
+        let enabled = prefs.enabledProviders
+        guard !enabled.isEmpty else { return [.claude] }
+
+        switch prefs.menuBarScope {
+        case .allEnabled:
+            if let pinned = prefs.primaryProvider, enabled.contains(pinned) {
+                return [pinned] + enabled.filter { $0 != pinned }
+            }
+            return enabled
+
+        case .primaryOnly:
+            return [prefs.resolvedPrimaryProvider]
+
+        case .highestUsage:
+            let best = enabled.max { lhs, rhs in
+                let lhsPct = quota.status(for: lhs).primaryUsagePercent(preferredWindowID: prefs.preferredWindowID(for: lhs)) ?? -1
+                let rhsPct = quota.status(for: rhs).primaryUsagePercent(preferredWindowID: prefs.preferredWindowID(for: rhs)) ?? -1
+                return lhsPct < rhsPct
+            }
+            return [best ?? prefs.resolvedPrimaryProvider]
         }
     }
 
     static func currentColumns() -> [AIQuotaBarColumn] {
         let prefs = QuotaPreferencesManager.shared
         let quota = QuotaManager.shared
-        let threshold = prefs.warningThreshold
+        let warningThreshold = prefs.warningThreshold
+        let criticalThreshold = prefs.criticalThreshold
 
-        return prefs.enabledProviders.map { provider in
+        return visibleProviders().map { provider in
             let status = quota.status(for: provider)
-            let percent = status.primaryUsagePercent ?? (status.hasReading ? status.peakUsagePercent : 0)
+            let preferredWindow = prefs.preferredWindowID(for: provider)
+            let percent = status.primaryUsagePercent(preferredWindowID: preferredWindow)
+                ?? (status.hasReading ? status.peakUsagePercent : 0)
             let tint: UsageTint
             if !prefs.alertColors {
                 tint = .normal
-            } else if status.state.isError || percent >= 90 {
+            } else if status.state.isError || percent >= criticalThreshold {
                 tint = .critical
-            } else if percent >= threshold {
+            } else if percent >= warningThreshold {
                 tint = .warning
             } else {
                 tint = .normal
@@ -96,6 +125,12 @@ enum AIQuotaMenuBarRenderer {
         let isMonochrome = columns.allSatisfy { $0.tint == .normal }
 
         let image = NSImage(size: NSSize(width: total, height: height), flipped: false) { _ in
+            if let context = NSGraphicsContext.current?.cgContext {
+                context.setAllowsAntialiasing(true)
+                context.setShouldAntialias(true)
+                context.setAllowsFontSubpixelPositioning(true)
+                context.setShouldSubpixelPositionFonts(true)
+            }
             var x = edgePadding
             for (column, width) in zip(columns, widths) {
                 draw(column, mode: mode, x: x, width: width, monochrome: isMonochrome, metrics)
@@ -157,7 +192,7 @@ enum AIQuotaMenuBarRenderer {
 
         let track = NSBezierPath(ovalIn: rect)
         track.lineWidth = m.ringLine
-        primary.withAlphaComponent(0.25).setStroke()
+        primary.withAlphaComponent(0.24).setStroke()
         track.stroke()
 
         let ratio = min(max(column.ratio, 0), 1)
@@ -177,25 +212,8 @@ enum AIQuotaMenuBarRenderer {
     }
 
     private static func drawGlyph(of provider: ProviderType, in box: NSRect, color: NSColor) {
-        let icon = provider.brandIcon
-        let native = icon.size
-        guard native.width > 0, native.height > 0,
-              let context = NSGraphicsContext.current?.cgContext else { return }
-        let scale = min(box.width / native.width, box.height / native.height)
-        let size = NSSize(width: (native.width * scale * 2).rounded() / 2, height: (native.height * scale * 2).rounded() / 2)
-        let target = NSRect(
-            x: snap(box.midX - size.width / 2),
-            y: snap(box.midY - size.height / 2),
-            width: size.width,
-            height: size.height
-        )
-        context.saveGState()
-        context.beginTransparencyLayer(in: target, auxiliaryInfo: nil)
-        icon.draw(in: target)
-        color.setFill()
-        target.fill(using: .sourceAtop)
-        context.endTransparencyLayer()
-        context.restoreGState()
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        OfficialBrandIcons.draw(provider, in: context, rect: box, color: color)
     }
 
     private static func drawText(_ text: String, font: NSFont, color: NSColor, x: CGFloat, centeredIn height: CGFloat) {

@@ -198,66 +198,84 @@ enum HomeCard: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 enum LiveActivityKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    case meeting
+    case progress
     case timer
     case music
     case calendar
     case battery
     case aiQuota
     case heavyProcess
+    case pushToTalk
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .meeting: return localized("Active meeting (Camera & Mic)")
+        case .progress: return localized("Downloads & Builds progress")
         case .timer: return localized("Timer and stopwatch")
         case .music: return localized("Music playing")
         case .calendar: return localized("Meeting in progress")
         case .battery: return localized("Battery (charging or low)")
         case .aiQuota: return localized("AI Quota usage")
         case .heavyProcess: return localized("Heavy processes and thermal alert")
+        case .pushToTalk: return localized("Push-to-Talk & Mic Status")
         }
     }
 
     var subtitle: String {
         switch self {
+        case .meeting: return localized("Compact Zoom/Meet/Teams pill with 1-click mic mute and quick mirror")
+        case .progress: return localized("Progress ring for ~/Downloads and long xcodebuild/swift/cargo builds")
         case .timer: return localized("Progress ring and remaining time")
         case .music: return localized("Album artwork and animated equalizer")
         case .calendar: return localized("Timed events happening now")
         case .battery: return localized("Appears when connecting cable or below 20%")
         case .aiQuota: return localized("Real-time Claude, Codex, and Antigravity consumption")
         case .heavyProcess: return localized("Warns when a process spikes CPU or SoC heats up")
+        case .pushToTalk: return localized("Persistent microphone mute and Push-to-Talk indicator")
         }
     }
 
     var iconName: String {
         switch self {
+        case .meeting: return "video.fill"
+        case .progress: return "arrow.down.circle.fill"
         case .timer: return "timer"
         case .music: return "waveform"
         case .calendar: return "calendar.badge.clock"
         case .battery: return "bolt.fill"
         case .aiQuota: return AIQuotaStyle.symbol
         case .heavyProcess: return "flame.fill"
+        case .pushToTalk: return "mic.fill"
         }
     }
 
     var tint: Color {
         switch self {
+        case .meeting: return .green
+        case .progress: return .cyan
         case .timer: return .orange
         case .music: return .pink
         case .calendar: return .red
         case .battery: return .green
         case .aiQuota: return AIQuotaStyle.tint
         case .heavyProcess: return .red
+        case .pushToTalk: return .green
         }
     }
 
     var destinationTab: NotchTab {
         switch self {
+        case .meeting: return .mirror
+        case .progress: return .home
         case .timer: return .timer
         case .music: return .music
         case .calendar: return .calendar
         case .battery: return .battery
         case .aiQuota, .heavyProcess: return .home
+        case .pushToTalk: return .audio
         }
     }
 }
@@ -331,28 +349,75 @@ enum ShelfClickAction: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+enum NotchIdleAnimationCategory: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case gaming
+    case cinema
+    case retro
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return localized("All")
+        case .gaming: return localized("Gaming")
+        case .cinema: return localized("Cinema & Anime")
+        case .retro: return localized("Retro & Tech")
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .all: return "sparkles"
+        case .gaming: return "gamecontroller.fill"
+        case .cinema: return "film.fill"
+        case .retro: return "terminal.fill"
+        }
+    }
+}
+
 enum NotchIdleAnimation: String, CaseIterable, Identifiable, Codable, Sendable {
     case none
     case bongoCat
+    case superMario
+    case sonic
+    case zelda
+    case dragonBall
     case lordOfTheRings
     case samurai
     case starWars
     case pokemon
     case pacman
+    case pong
+    case ironMan
     case matrix
-    case nyanCat
+    case tetris
     case dinoRunner
     case spaceInvaders
     case random
 
     var id: String { rawValue }
 
+    var category: NotchIdleAnimationCategory {
+        switch self {
+        case .none, .random: return .all
+        case .superMario, .sonic, .zelda, .pokemon, .pacman, .pong, .spaceInvaders, .dinoRunner:
+            return .gaming
+        case .dragonBall, .lordOfTheRings, .samurai, .starWars, .ironMan:
+            return .cinema
+        case .bongoCat, .matrix, .tetris:
+            return .retro
+        }
+    }
+
     static func fromStored(_ raw: String) -> NotchIdleAnimation {
         if let exact = NotchIdleAnimation(rawValue: raw) {
             return exact
         }
         switch raw {
-        case "kittScanner": return .lordOfTheRings
+        case "kirby": return .zelda
+        case "knightRider", "kittScanner": return .ironMan
+        case "nyanCat": return .tetris
         case "hal9000": return .samurai
         case "codingTerminal": return .pokemon
         default: return .bongoCat
@@ -363,13 +428,19 @@ enum NotchIdleAnimation: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .none: return localized("None (Discreet)")
         case .bongoCat: return localized("Bongo Cat (Typing Cat)")
-        case .lordOfTheRings: return localized("Lord of the Rings (Sauron & One Ring)")
+        case .superMario: return localized("Super Mario (Coins & ? Block)")
+        case .sonic: return localized("Sonic (Speed Dash & Rings)")
+        case .zelda: return localized("The Legend of Zelda (Triforce & Master Sword)")
+        case .dragonBall: return localized("Dragon Ball (Kamehameha)")
+        case .lordOfTheRings: return localized("Lord of the Rings (Gandalf vs Balrog)")
         case .samurai: return localized("Samurai Ronin (Katana & Sakura)")
         case .starWars: return localized("Star Wars (X-Wing vs TIE Fighter)")
         case .pokemon: return localized("Pokémon (Pikachu & Pokéball)")
         case .pacman: return localized("Pac-Man Arcade")
+        case .pong: return localized("Pong Retro Match")
+        case .ironMan: return localized("Iron Man (Arc Reactor & HUD)")
         case .matrix: return localized("Matrix Digital Rain")
-        case .nyanCat: return localized("Nyan Cat Rainbow")
+        case .tetris: return localized("Tetris Arcade (Tetrominoes)")
         case .dinoRunner: return localized("Chrome Dino Runner (T-Rex)")
         case .spaceInvaders: return localized("Space Invaders 8-Bit")
         case .random: return localized("Random (Auto Rotate)")
@@ -380,13 +451,19 @@ enum NotchIdleAnimation: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .none: return localized("Keeps notch unanimated when idle")
         case .bongoCat: return localized("Kitty tapping mechanical keyboard with code in terminal")
-        case .lordOfTheRings: return localized("Flaming Eye of Sauron in Barad-dûr and One Ring pulsing with runes")
+        case .superMario: return localized("Mario jumping under golden ? blocks popping coins")
+        case .sonic: return localized("Blue hedgehog dashing at supersonic speed collecting rings")
+        case .zelda: return localized("Glowing golden Triforce with fairy Navi and Master Sword")
+        case .dragonBall: return localized("Golden Super Saiyan aura charging a cyan Kamehameha beam")
+        case .lordOfTheRings: return localized("Gandalf raising his radiant staff against the fiery Balrog on Khazad-dûm")
         case .samurai: return localized("Ronin striking quick Iaido katana slashes under cherry blossom petals")
         case .starWars: return localized("X-Wing fighter chasing TIE Fighter with lasers crossing the notch")
         case .pokemon: return localized("Pikachu casting Thunderbolt toward trembling Pokéball")
         case .pacman: return localized("Pac-Man chomping dots while escaping colorful ghosts")
+        case .pong: return localized("Classic neon paddles rallying a glowing ball across the notch")
+        case .ironMan: return localized("Spinning Stark Arc Reactor and J.A.R.V.I.S. helmet targeting HUD")
         case .matrix: return localized("Cybernetic cascade of neon glyphs")
-        case .nyanCat: return localized("Pop-Tart space cat flying with rainbow trail and stars")
+        case .tetris: return localized("Classic neon tetrominoes falling, rotating, and clearing lines")
         case .dinoRunner: return localized("Pixel art T-Rex sprinting across desert jumping over cacti")
         case .spaceInvaders: return localized("Classic arcade aliens marching under cannon fire")
         case .random: return localized("Automatically rotates through all nerd animations every minute")
@@ -397,13 +474,19 @@ enum NotchIdleAnimation: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .none: return "moon.zzz.fill"
         case .bongoCat: return "cat.fill"
-        case .lordOfTheRings: return "flame.circle.fill"
+        case .superMario: return "star.square.fill"
+        case .sonic: return "bolt.ring.closed"
+        case .zelda: return "triangle.fill"
+        case .dragonBall: return "flame.fill"
+        case .lordOfTheRings: return "wand.and.stars"
         case .samurai: return "bolt.slash.fill"
         case .starWars: return "sparkles"
         case .pokemon: return "bolt.circle.fill"
         case .pacman: return "arcade.stick.console.fill"
+        case .pong: return "sportscourt.fill"
+        case .ironMan: return "circle.hexagongrid.fill"
         case .matrix: return "chevron.left.forwardslash.chevron.right"
-        case .nyanCat: return "rainbow"
+        case .tetris: return "square.grid.3x3.topleft.filled"
         case .dinoRunner: return "figure.run"
         case .spaceInvaders: return "gamecontroller.fill"
         case .random: return "shuffle"
@@ -414,13 +497,19 @@ enum NotchIdleAnimation: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .none: return .secondary
         case .bongoCat: return .pink
+        case .superMario: return .red
+        case .sonic: return .blue
+        case .zelda: return Color(red: 0.22, green: 0.84, blue: 0.50)
+        case .dragonBall: return .cyan
         case .lordOfTheRings: return .orange
         case .samurai: return .red
         case .starWars: return .cyan
         case .pokemon: return .yellow
         case .pacman: return .yellow
+        case .pong: return .mint
+        case .ironMan: return Color(red: 0.18, green: 0.86, blue: 1.0)
         case .matrix: return .green
-        case .nyanCat: return .purple
+        case .tetris: return .purple
         case .dinoRunner: return .orange
         case .spaceInvaders: return .mint
         case .random: return .indigo
@@ -428,8 +517,10 @@ enum NotchIdleAnimation: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 
     static let concreteStyles: [NotchIdleAnimation] = [
-        .bongoCat, .lordOfTheRings, .samurai, .starWars, .pokemon,
-        .pacman, .matrix, .nyanCat, .dinoRunner, .spaceInvaders
+        .bongoCat, .superMario, .sonic, .zelda, .dragonBall,
+        .lordOfTheRings, .samurai, .starWars, .pokemon,
+        .pacman, .pong, .ironMan, .matrix, .tetris,
+        .dinoRunner, .spaceInvaders
     ]
 
     func resolved(at date: Date = Date()) -> NotchIdleAnimation {

@@ -84,6 +84,14 @@ nonisolated final class WhitelistManager: @unchecked Sendable {
             "\(home)/Library/IdentityServices",
             "\(home)/Library/Cookies",
             "\(home)/Library/Passes",
+            "\(home)/Library/Passwords",
+            "\(home)/Library/Biome",
+            "\(home)/Library/IntelligencePlatform",
+            "\(home)/Library/Safari",
+            "\(home)/Library/Calendars",
+            "\(home)/Library/Reminders",
+            "\(home)/Library/Contacts",
+            "\(home)/Library/Application Support/MobileSync",
             "\(home)/Library/Logs/MonoHub",
             "\(home)/Pictures/Photos Library.photoslibrary"
         ]

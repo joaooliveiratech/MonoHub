@@ -10,15 +10,16 @@ struct AudioDeviceManagerTests {
 
     @Test("Audio transport type raw values map correctly")
     func transportTypeMapping() {
-        #expect(AudioTransportType(rawValue: 1651274862) == .builtIn)
-        #expect(AudioTransportType(rawValue: 1651275109) == .bluetooth)
-        #expect(AudioTransportType(rawValue: 1651271009) == .bluetooth)
-        #expect(AudioTransportType(rawValue: 1751412073) == .hdmi)
-        #expect(AudioTransportType(rawValue: 1685090932) == .displayPort)
-        #expect(AudioTransportType(rawValue: 1970496032) == .usb)
-        #expect(AudioTransportType(rawValue: 1634230896) == .airPlay)
-        #expect(AudioTransportType(rawValue: 1986622068) == .virtual)
-        #expect(AudioTransportType(rawValue: 1667463012) == .continuity)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeBuiltIn) == .builtIn)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeBluetooth) == .bluetooth)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeBluetoothLE) == .bluetooth)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeHDMI) == .hdmi)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeDisplayPort) == .displayPort)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeUSB) == .usb)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeAirPlay) == .airPlay)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeVirtual) == .virtual)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeContinuityCaptureWired) == .continuity)
+        #expect(AudioTransportType(rawValue: kAudioDeviceTransportTypeContinuityCaptureWireless) == .continuity)
         #expect(AudioTransportType(rawValue: 99999) == .other(99999))
     }
 
@@ -853,5 +854,383 @@ struct AudioDeviceManagerTests {
         let normalized = AudioProcessVolumeManager.normalizedProcessObjectIDs([42, 12, 42, 7, 12, 99])
         #expect(normalized == [7, 12, 42, 99])
         #expect(AudioProcessVolumeManager.normalizedProcessObjectIDs([]) == [])
+    }
+
+    @Test("Per-application volume is strictly clamped to 0%...100% and clears custom state at 100%")
+    func perAppVolumeClampedAt100Percent() {
+        let mixer = AudioProcessVolumeManager.shared
+        let music = AudioAppSession(
+            id: "com.apple.Music",
+            pid: 3001,
+            processObjectIDs: [9201],
+            name: "Music",
+            bundleID: "com.apple.Music",
+            isRunningOutput: true,
+            isRunningInput: false,
+            volume: 1.0,
+            isMuted: false
+        )
+        mixer.setTestSessions([music])
+        defer { mixer.setTestSessions([]) }
+
+        mixer.setVolume(1.5, for: "com.apple.Music")
+        #expect(abs((mixer.activeSessions.first?.volume ?? 0) - 1.0) < 0.001)
+        #expect(!mixer.hasCustomAdjustments)
+
+        mixer.setVolume(-0.25, for: "com.apple.Music")
+        #expect((mixer.activeSessions.first?.volume ?? 1) == 0.0)
+        #expect(mixer.hasCustomAdjustments)
+
+        mixer.setVolume(0.75, for: "com.apple.Music")
+        #expect(abs((mixer.activeSessions.first?.volume ?? 0) - 0.75) < 0.001)
+        #expect(mixer.hasCustomAdjustments)
+
+        mixer.setVolume(1.0, for: "com.apple.Music")
+        #expect(abs((mixer.activeSessions.first?.volume ?? 0) - 1.0) < 0.001)
+        #expect(!mixer.hasCustomAdjustments)
+
+        let gainState = ProcessTapGainState()
+        gainState.update(gain: 1.8, muted: false)
+        #expect(abs(gainState.currentEffectiveGain() - 1.0) < 0.001)
+        gainState.update(gain: 0.6, muted: true)
+        #expect(gainState.currentEffectiveGain() == 0.0)
+    }
+
+    @Test("AudioVolumeManager reference-counted monitoring stays active until last client stops")
+    func volumeManagerReferenceCountedMonitoring() {
+        let manager = AudioVolumeManager.shared
+        manager.stopMonitoring(client: "systemHUD")
+        manager.stopMonitoring(client: "AudioControlView")
+        manager.stopMonitoring(client: "NotchAudioMixerView")
+
+        manager.startMonitoring(client: "AudioControlView")
+        #expect(manager.isMonitoring)
+
+        manager.startMonitoring(client: "NotchAudioMixerView")
+        #expect(manager.isMonitoring)
+
+        manager.stopMonitoring(client: "AudioControlView")
+        #expect(manager.isMonitoring)
+
+        manager.stopMonitoring(client: "NotchAudioMixerView")
+        #expect(!manager.isMonitoring)
+    }
+
+    @Test("Lock-free AudioMeterStorage stores, reads, and resets levels safely")
+    func atomicAudioMeterStorage() {
+        let storage = AudioMeterStorage()
+        #expect(storage.get() == 0.0)
+        storage.set(0.64)
+        #expect(abs(storage.get() - 0.64) < 0.0001)
+        storage.reset()
+        #expect(storage.get() == 0.0)
+    }
+
+    @Test("Per-App Output Routing assigns custom output per app and survives default output changes")
+    func perAppOutputRouting() {
+        let deviceManager = AudioDeviceManager.shared
+        let mixer = AudioProcessVolumeManager.shared
+        deviceManager.resetTestRoutingState()
+        mixer.setTestSessions([])
+        defer {
+            mixer.setTestSessions([])
+            deviceManager.resetTestRoutingState()
+        }
+
+        let speakers = AudioDeviceInfo(id: 801, uid: "spk-homepod", name: "HomePod", isInput: false, isOutput: true, transportType: .airPlay)
+        let headphones = AudioDeviceInfo(id: 802, uid: "airpods-max", name: "AirPods Max", isInput: false, isOutput: true, transportType: .bluetooth)
+        let builtIn = AudioDeviceInfo(id: 803, uid: "mac-speakers", name: "MacBook Speakers", isInput: false, isOutput: true, transportType: .builtIn)
+
+        deviceManager.setTestState(availableInputs: [], availableOutputs: [speakers, headphones, builtIn], currentOutput: builtIn)
+
+        let spotify = AudioAppSession(id: "com.spotify.client", pid: 3001, processObjectIDs: [9301], name: "Spotify", bundleID: "com.spotify.client", isRunningOutput: true, isRunningInput: false, volume: 1.0, isMuted: false)
+        let zoom = AudioAppSession(id: "us.zoom.xos", pid: 3002, processObjectIDs: [9302], name: "Zoom", bundleID: "us.zoom.xos", isRunningOutput: true, isRunningInput: true, volume: 1.0, isMuted: false)
+        mixer.setTestSessions([spotify, zoom])
+
+        mixer.setOutputDevice(speakers.uid, for: spotify.id)
+        mixer.setOutputDevice(headphones.uid, for: zoom.id)
+
+        #expect(mixer.sessionTapOutputUIDs[spotify.id] == speakers.uid)
+        #expect(mixer.sessionTapOutputUIDs[zoom.id] == headphones.uid)
+        #expect(mixer.hasCustomAdjustments)
+
+        // Switching system default output must not override custom-routed apps
+        deviceManager.selectOutputDevice(headphones)
+        #expect(mixer.sessionTapOutputUIDs[spotify.id] == speakers.uid)
+        #expect(mixer.sessionTapOutputUIDs[zoom.id] == headphones.uid)
+
+        // Clearing custom route removes tap when volume is 100%
+        mixer.setOutputDevice(nil, for: spotify.id)
+        #expect(mixer.sessionTapOutputUIDs[spotify.id] == nil)
+    }
+
+    @Test("Smart Auto-Ducking lowers media apps during calls and restores afterwards")
+    func smartAutoDuckingInCalls() {
+        let mixer = AudioProcessVolumeManager.shared
+        let ducking = AudioAutoDuckingManager.shared
+        ducking.resetForTests()
+        mixer.setTestSessions([])
+        defer {
+            ducking.resetForTests()
+            mixer.setTestSessions([])
+        }
+
+        ducking.isEnabled = true
+        ducking.duckingLevel = 0.20
+
+        let spotify = AudioAppSession(id: "com.spotify.client", pid: 3101, processObjectIDs: [9401], name: "Spotify", bundleID: "com.spotify.client", isRunningOutput: true, isRunningInput: false, volume: 0.80, isMuted: false)
+        let zoomIdle = AudioAppSession(id: "us.zoom.xos", pid: 3102, processObjectIDs: [9402], name: "Zoom", bundleID: "us.zoom.xos", isRunningOutput: true, isRunningInput: false, volume: 1.0, isMuted: false)
+
+        mixer.setTestSessions([spotify, zoomIdle])
+        ducking.evaluateSessions(mixer.activeSessions)
+        #expect(!ducking.isDuckingActive)
+        #expect(abs(mixer.effectiveVolume(for: spotify) - 0.80) < 0.001)
+
+        // Zoom activates microphone -> Spotify ducks to 0.80 * 0.20 = 0.16, Zoom stays at 1.0
+        let zoomCall = AudioAppSession(id: "us.zoom.xos", pid: 3102, processObjectIDs: [9402], name: "Zoom", bundleID: "us.zoom.xos", isRunningOutput: true, isRunningInput: true, volume: 1.0, isMuted: false)
+        mixer.setTestSessions([spotify, zoomCall])
+        ducking.evaluateSessions(mixer.activeSessions)
+        #expect(ducking.isDuckingActive)
+        #expect(ducking.duckedSessionIDs.contains("com.spotify.client"))
+        #expect(!ducking.duckedSessionIDs.contains("us.zoom.xos"))
+        #expect(abs(mixer.effectiveVolume(for: spotify) - 0.16) < 0.005)
+        #expect(abs(mixer.effectiveVolume(for: zoomCall) - 1.0) < 0.001)
+
+        // Call ends -> Spotify restores smoothly to 0.80
+        mixer.setTestSessions([spotify, zoomIdle])
+        ducking.evaluateSessions(mixer.activeSessions)
+        #expect(!ducking.isDuckingActive)
+        #expect(abs(mixer.effectiveVolume(for: spotify) - 0.80) < 0.001)
+    }
+
+    @Test("Automatic Audio Profiles apply output, mic lock, EQ, and media volume then restore cleanly")
+    func automaticAudioProfilesLifecycle() {
+        let deviceManager = AudioDeviceManager.shared
+        let mixer = AudioProcessVolumeManager.shared
+        let eq = AudioEqualizerEngine.shared
+        let profiles = AudioProfileManager.shared
+
+        deviceManager.resetTestRoutingState()
+        mixer.setTestSessions([])
+        eq.resetForTests()
+        profiles.resetForTests()
+        defer {
+            profiles.resetForTests()
+            eq.resetForTests()
+            mixer.setTestSessions([])
+            deviceManager.resetTestRoutingState()
+        }
+
+        let speakers = AudioDeviceInfo(id: 811, uid: "spk-mac", name: "MacBook Speakers", isInput: false, isOutput: true, transportType: .builtIn)
+        let headphones = AudioDeviceInfo(id: 812, uid: "hp-bt", name: "AirPods Pro", isInput: false, isOutput: true, transportType: .bluetooth)
+        let usbMic = AudioDeviceInfo(id: 813, uid: "usb-mic", name: "Maono USB", isInput: true, isOutput: false, transportType: .usb)
+        let builtInMic = AudioDeviceInfo(id: 814, uid: "builtin-mic", name: "MacBook Mic", isInput: true, isOutput: false, transportType: .builtIn)
+
+        deviceManager.setTestState(availableInputs: [usbMic, builtInMic], availableOutputs: [speakers, headphones], currentInput: builtInMic, currentOutput: speakers)
+
+        let spotify = AudioAppSession(id: "com.spotify.client", pid: 3201, processObjectIDs: [9501], name: "Spotify", bundleID: "com.spotify.client", isRunningOutput: true, isRunningInput: false, volume: 1.0, isMuted: false)
+        let zoomCall = AudioAppSession(id: "us.zoom.xos", pid: 3202, processObjectIDs: [9502], name: "Zoom", bundleID: "us.zoom.xos", isRunningOutput: true, isRunningInput: true, volume: 1.0, isMuted: false)
+        mixer.setTestSessions([spotify, zoomCall])
+
+        var meetingProfile = AudioProfile(
+            name: "Reunião",
+            isEnabled: true,
+            triggerBundleIDs: ["us.zoom.xos"],
+            triggerOnlyWhenMicActive: true,
+            outputDeviceUID: headphones.uid,
+            inputDeviceUID: usbMic.uid,
+            lockMicrophone: true,
+            microphoneMode: .voiceIsolation,
+            mediaAppsVolume: 0.20,
+            eqPreset: .voicePodcast
+        )
+        profiles.addProfile(meetingProfile)
+        profiles.evaluateContext(sessions: [spotify, zoomCall], runningBundleIDs: ["com.spotify.client", "us.zoom.xos"])
+
+        #expect(profiles.activeProfileID == meetingProfile.id)
+        #expect(deviceManager.currentOutputDevice?.uid == headphones.uid)
+        #expect(deviceManager.currentInputDevice?.uid == usbMic.uid)
+        #expect(deviceManager.isMicrophoneLocked)
+        #expect(eq.isEQEnabled && eq.selectedPreset == .voicePodcast)
+        #expect(abs(mixer.effectiveVolume(for: spotify) - 0.20) < 0.005)
+
+        // Zoom closes -> previous state restores
+        meetingProfile.isEnabled = false
+        profiles.evaluateContext(sessions: [spotify], runningBundleIDs: ["com.spotify.client"])
+        #expect(profiles.activeProfileID == nil)
+        #expect(deviceManager.currentOutputDevice?.uid == speakers.uid)
+        #expect(!deviceManager.isMicrophoneLocked)
+        #expect(!eq.isEQEnabled)
+        #expect(abs(mixer.effectiveVolume(for: spotify) - 1.0) < 0.005)
+    }
+
+    @Test("vDSP Equalizer, Stereo Balance, and Mono Downmix process audio buffers accurately")
+    func vdspEqualizerBalanceAndMono() {
+        let eq = AudioEqualizerEngine.shared
+        let deviceManager = AudioDeviceManager.shared
+        eq.resetForTests()
+        deviceManager.resetTestRoutingState()
+        defer {
+            eq.resetForTests()
+            deviceManager.resetTestRoutingState()
+        }
+
+        let airPods = AudioDeviceInfo(id: 821, uid: "airpods-one-ear", name: "AirPods Pro", isInput: false, isOutput: true, transportType: .bluetooth)
+        deviceManager.setTestState(availableInputs: [], availableOutputs: [airPods], currentOutput: airPods)
+
+        // Biquad coefficients have 5 values per band (10 bands = 50 coefficients)
+        let coeffs = AudioBiquadDSPProcessor.biquadCoefficients(gainsDB: AudioEQPreset.bassBoost.defaultBandGainsDB, sampleRate: 48_000)
+        #expect(coeffs.count == 50)
+        #expect(coeffs.allSatisfy { $0.isFinite })
+
+        // Balance gains calculation
+        let leftOnly = AudioBiquadDSPProcessor.balanceGains(for: -1.0)
+        #expect(abs(leftOnly.left - 1.0) < 0.001 && abs(leftOnly.right) < 0.001)
+        let rightOnly = AudioBiquadDSPProcessor.balanceGains(for: 1.0)
+        #expect(abs(rightOnly.left) < 0.001 && abs(rightOnly.right - 1.0) < 0.001)
+
+        // Mono Downmix averages L and R channels: (0.8 + 0.2) * 0.5 = 0.5 on both channels
+        let processor = AudioBiquadDSPProcessor(sampleRate: 48_000)
+        processor.update(snapshot: AudioDSPSnapshot(isMonoDownmix: true))
+        var left: [Float] = [0.8, 0.8, 0.8, 0.8]
+        var right: [Float] = [0.2, 0.2, 0.2, 0.2]
+        left.withUnsafeMutableBufferPointer { lBuf in
+            right.withUnsafeMutableBufferPointer { rBuf in
+                processor.processStereoPlanar(left: lBuf.baseAddress!, right: rBuf.baseAddress!, frameCount: 4)
+            }
+        }
+        #expect(abs(left[0] - 0.5) < 0.001)
+        #expect(abs(right[0] - 0.5) < 0.001)
+
+        // Per-output balance & mono persistence on AudioEqualizerEngine
+        eq.setBalance(-0.4, for: airPods.uid)
+        eq.setMonoDownmix(true, for: airPods.uid)
+        #expect(abs(eq.currentBalance - (-0.4)) < 0.001)
+        #expect(eq.isCurrentOutputMono)
+
+        eq.resetBalanceAndMono(for: airPods.uid)
+        #expect(abs(eq.currentBalance) < 0.001)
+        #expect(!eq.isCurrentOutputMono)
+    }
+
+    @Test("Push-to-Talk, Push-to-Mute, Double-Tap Toggle, and Notch indicator work accurately")
+    func pushToTalkModesAndNotchIndicator() {
+        let ptt = PushToTalkManager.shared
+        let audio = AudioDeviceManager.shared
+        ptt.resetForTests()
+        audio.setInputMuted(false)
+        defer {
+            ptt.resetForTests()
+            audio.setInputMuted(false)
+        }
+
+        // Push-to-Talk mutes by default, unmutes while held, re-mutes on release
+        ptt.mode = .pushToTalk
+        #expect(audio.isInputMuted)
+        #expect(ptt.shouldShowNotchIndicator)
+        #expect(LiveActivityKind.pushToTalk.destinationTab == .audio)
+
+        ptt.handleKeyPressed()
+        #expect(ptt.isHotkeyHeld)
+        #expect(!audio.isInputMuted)
+
+        ptt.handleKeyReleased()
+        #expect(!ptt.isHotkeyHeld)
+        #expect(audio.isInputMuted)
+
+        // Push-to-Mute mutes while held and restores previous unmuted state on release
+        ptt.mode = .pushToMute
+        audio.setInputMuted(false)
+        ptt.handleKeyPressed()
+        #expect(audio.isInputMuted)
+        ptt.handleKeyReleased()
+        #expect(!audio.isInputMuted)
+
+        // Double-Tap Toggle flips mute state on second press within window
+        ptt.mode = .doubleTapToggle
+        audio.setInputMuted(false)
+        ptt.handleKeyPressed()
+        #expect(!audio.isInputMuted)
+        ptt.handleKeyPressed()
+        #expect(audio.isInputMuted)
+    }
+
+    @Test("AudioVolumeManager remembers and restores volume per output device UID")
+    func rememberVolumePerOutputDevice() {
+        let volumeManager = AudioVolumeManager.shared
+        let deviceManager = AudioDeviceManager.shared
+        volumeManager.resetRememberedVolumesForTests()
+        deviceManager.resetTestRoutingState()
+        defer {
+            volumeManager.resetRememberedVolumesForTests()
+            deviceManager.resetTestRoutingState()
+        }
+
+        let speakers = AudioDeviceInfo(id: 831, uid: "mac-spk", name: "MacBook Speakers", isInput: false, isOutput: true, transportType: .builtIn)
+        let airPods = AudioDeviceInfo(id: 832, uid: "airpods-pro", name: "AirPods Pro", isInput: false, isOutput: true, transportType: .bluetooth)
+        let hdmi = AudioDeviceInfo(id: 833, uid: "hdmi-monitor", name: "LG 4K HDMI", isInput: false, isOutput: true, transportType: .hdmi)
+
+        deviceManager.setTestState(availableInputs: [], availableOutputs: [speakers, airPods, hdmi], currentOutput: speakers)
+        volumeManager.handleOutputDeviceChanged(to: speakers.id, uid: speakers.uid)
+        volumeManager.setVolume(0.35)
+
+        deviceManager.setTestState(availableInputs: [], availableOutputs: [speakers, airPods, hdmi], currentOutput: airPods)
+        volumeManager.handleOutputDeviceChanged(to: airPods.id, uid: airPods.uid)
+        volumeManager.setVolume(0.60)
+
+        deviceManager.setTestState(availableInputs: [], availableOutputs: [speakers, airPods, hdmi], currentOutput: hdmi)
+        volumeManager.handleOutputDeviceChanged(to: hdmi.id, uid: hdmi.uid)
+        volumeManager.setVolume(0.80)
+
+        // Switch back to MacBook Speakers -> restores 35%
+        volumeManager.handleOutputDeviceChanged(to: speakers.id, uid: speakers.uid)
+        #expect(abs(volumeManager.currentVolume - 0.35) < 0.005)
+
+        // Switch to AirPods -> restores 60%
+        volumeManager.handleOutputDeviceChanged(to: airPods.id, uid: airPods.uid)
+        #expect(abs(volumeManager.currentVolume - 0.60) < 0.005)
+
+        // Switch to HDMI -> restores 80%
+        volumeManager.handleOutputDeviceChanged(to: hdmi.id, uid: hdmi.uid)
+        #expect(abs(volumeManager.currentVolume - 0.80) < 0.005)
+    }
+
+    @Test("MultiOutputManager creates temporary Multi-Output device with independent sub-device volume control")
+    func multiOutputAudioSharing() {
+        let multi = MultiOutputManager.shared
+        let deviceManager = AudioDeviceManager.shared
+        multi.resetForTests()
+        deviceManager.resetTestRoutingState()
+        defer {
+            multi.resetForTests()
+            deviceManager.resetTestRoutingState()
+        }
+
+        let airPods = AudioDeviceInfo(id: 841, uid: "ap-share", name: "AirPods Pro", isInput: false, isOutput: true, transportType: .bluetooth)
+        let speakers = AudioDeviceInfo(id: 842, uid: "spk-share", name: "MacBook Speakers", isInput: false, isOutput: true, transportType: .builtIn)
+        deviceManager.setTestState(availableInputs: [], availableOutputs: [airPods, speakers], currentOutput: speakers)
+
+        // Requires at least 2 devices
+        multi.toggleDeviceSelection(airPods.uid)
+        #expect(!multi.canStart)
+        #expect(!multi.startMultiOutput())
+
+        multi.toggleDeviceSelection(speakers.uid)
+        #expect(multi.canStart)
+        #expect(multi.startMultiOutput())
+        #expect(multi.isActive)
+        #expect(multi.activeSubDevices.count == 2)
+
+        // Independent volume & mute per sub-device
+        multi.setSubDeviceVolume(0.40, for: airPods.uid)
+        multi.toggleSubDeviceMute(for: speakers.uid)
+        #expect(abs((multi.activeSubDevices.first(where: { $0.id == airPods.uid })?.volume ?? 0) - 0.40) < 0.001)
+        #expect(multi.activeSubDevices.first(where: { $0.id == speakers.uid })?.isMuted == true)
+
+        // Stopping cleans up and restores previous output
+        multi.stopMultiOutput(restorePreviousOutput: true)
+        #expect(!multi.isActive)
+        #expect(multi.activeSubDevices.isEmpty)
+        #expect(deviceManager.currentOutputDevice?.uid == speakers.uid)
     }
 }

@@ -58,6 +58,11 @@ final class WindowManager {
 
     private static let ignoredSubroles: Set<String> = [kAXSystemDialogSubrole, kAXSystemFloatingWindowSubrole]
     private static let frameAttributes = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
+    private static let focusSnapshotAttributes = [
+        kAXPositionAttribute,
+        kAXSizeAttribute,
+        kAXTitleAttribute
+    ] as CFArray
     private static let inspectionAttributes = [
         kAXPositionAttribute,
         kAXSizeAttribute,
@@ -79,6 +84,10 @@ final class WindowManager {
     @ObservationIgnored private var lastActionScreen: ScreenLayout?
     @ObservationIgnored private var lastActionTime: Date = .distantPast
     @ObservationIgnored private var cycleCount = 0
+    @ObservationIgnored private var lastSharedAction: WindowAction?
+    @ObservationIgnored private var lastSharedWindowKey: RestoreKey?
+    @ObservationIgnored private var lastFocusRecordPID: pid_t = 0
+    @ObservationIgnored private var lastFocusRecordTime: TimeInterval = 0
     @ObservationIgnored private var lastActiveApp: NSRunningApplication?
 
     @ObservationIgnored private var cachedScreenLayouts: [ScreenLayout] = []
@@ -190,6 +199,7 @@ final class WindowManager {
         restoreOrder.removeAll()
         focusQueue.clear()
         focusQueuePreview = []
+        FocusAppIconCache.clear()
         resetCycle()
     }
 
@@ -461,7 +471,56 @@ final class WindowManager {
     }
 
     @discardableResult
-    func perform(action: WindowAction, on window: AXUIElement) -> Bool {
+    func perform(sharedActions actions: [WindowAction]) -> Bool {
+        guard !actions.isEmpty else { return false }
+        if actions.count == 1 {
+            return perform(action: actions[0])
+        }
+
+        let accessibility = TileAccessibilityManager.shared
+        guard accessibility.isTrusted || accessibility.refresh() else {
+            accessibility.promptIfNeeded()
+            return false
+        }
+
+        let window = focusedWindow()
+        let inspection = window.flatMap { inspectWindow($0) }
+        let layouts = screenLayouts()
+        let currentFrame = inspection?.frame
+        let currentScreen = currentFrame.flatMap { ScreenLayout.screen(for: $0, in: layouts) }
+        let key = window.map { restoreKey(for: $0, windowID: inspection?.windowID) }
+        let sameWindow = key != nil && key == lastSharedWindowKey
+
+        guard let next = SharedShortcutResolver.nextAction(
+            from: actions,
+            currentFrame: currentFrame,
+            screen: currentScreen,
+            options: TilePreferencesManager.shared.tileOptions,
+            lastAction: lastSharedAction,
+            sameWindow: sameWindow
+        ) else {
+            return false
+        }
+
+        let succeeded: Bool
+        if next.isFocusOrSwitchAction {
+            succeeded = perform(action: next)
+        } else if let window {
+            succeeded = perform(action: next, on: window, isSharedCycle: true)
+        } else {
+            accessibility.refresh()
+            return false
+        }
+
+        if succeeded {
+            lastSharedAction = next
+            lastSharedWindowKey = key
+        }
+        return succeeded
+    }
+
+    @discardableResult
+    func perform(action: WindowAction, on window: AXUIElement, isSharedCycle: Bool = false) -> Bool {
         guard !action.isFocusOrSwitchAction,
               let inspection = inspectWindow(window),
               !inspection.isFullScreen else { return false }
@@ -516,7 +575,8 @@ final class WindowManager {
             }
 
             let now = Date()
-            let isRepeat = prefs.repeatBehavior == .cycleSizes
+            let isRepeat = !isSharedCycle
+                && prefs.repeatBehavior == .cycleSizes
                 && lastAction == action
                 && lastActionWindowKey == key
                 && now.timeIntervalSince(lastActionTime) < cycleInterval
@@ -1035,6 +1095,10 @@ final class WindowManager {
     }
 
     fileprivate func handleActiveAppWindowFocusChanged() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if activeAXObserverPID == lastFocusRecordPID && (now - lastFocusRecordTime) < 0.05 {
+            return
+        }
         recordCurrentFocusedWindow()
     }
 
@@ -1053,14 +1117,23 @@ final class WindowManager {
         if pid == ownPID && !MainWindowController.shared.isWindowVisible { return }
         if pid != ownPID && TilePreferencesManager.shared.isExcluded(processIdentifier: pid) { return }
 
+        lastFocusRecordPID = pid
+        lastFocusRecordTime = ProcessInfo.processInfo.systemUptime
+
         let element = appElement(for: pid)
         guard let window = elementAttribute(kAXFocusedWindowAttribute, of: element)
             ?? elementAttribute(kAXMainWindowAttribute, of: element),
-              let windowID = tileAXWindowID(of: window),
-              let rect = frame(of: window),
-              rect.width > 60, rect.height > 60 else { return }
+              let windowID = tileAXWindowID(of: window) else { return }
 
-        let title = (copyAttribute(kAXTitleAttribute, of: window) as? String) ?? ""
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(window, Self.focusSnapshotAttributes, [], &values) == .success,
+              let values = values as? [AnyObject], values.count == 3,
+              let origin = Self.unpack(values[0], as: .cgPoint, initial: CGPoint.zero),
+              let size = Self.unpack(values[1], as: .cgSize, initial: CGSize.zero),
+              size.width > 60, size.height > 60 else { return }
+
+        let rect = CGRect(origin: origin, size: size)
+        let title = (values[2] as? String) ?? ""
         let appName = app.localizedName ?? "App"
         let display = displayIndex(for: rect, in: screenLayouts())
         let ref = FocusWindowRef(
@@ -1106,6 +1179,8 @@ final class WindowManager {
         lastActionWindowKey = nil
         lastActionScreen = nil
         cycleCount = 0
+        lastSharedAction = nil
+        lastSharedWindowKey = nil
     }
 
     private func recordRestorePoint(_ frame: CGRect, for key: RestoreKey) {

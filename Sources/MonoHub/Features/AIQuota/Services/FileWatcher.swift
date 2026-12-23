@@ -4,8 +4,8 @@ import OSLog
 actor FileWatcher {
     static let shared = FileWatcher()
 
-    private var sources: [any DispatchSourceFileSystemObject] = []
-    private var watchedPaths: Set<String> = []
+    private var sourcesByPath: [String: any DispatchSourceFileSystemObject] = [:]
+    private var claudeProjectPaths: Set<String> = []
     private var debounceTasks: [ProviderType: Task<Void, Never>] = [:]
     private var onFileChange: (@Sendable (ProviderType) -> Void)?
 
@@ -31,7 +31,11 @@ actor FileWatcher {
             (.antigravity, home.appending(path: ".gemini")),
             (.antigravity, home.appending(path: ".gemini/antigravity-cli/presence")),
             (.kimi, home.appending(path: ".kimi-code/credentials")),
-            (.kimi, home.appending(path: ".kimi/credentials"))
+            (.kimi, home.appending(path: ".kimi/credentials")),
+            (.cursor, home.appending(path: ".cursor")),
+            (.commandcode, home.appending(path: ".commandcode")),
+            (.supergrok, home.appending(path: ".grok")),
+            (.kiro, home.appending(path: ".kiro"))
         ]
 
         for (provider, folderURL) in targets where enabled.contains(provider) {
@@ -44,15 +48,16 @@ actor FileWatcher {
     }
 
     func stop() {
-        for source in sources {
+        for source in sourcesByPath.values {
             source.cancel()
         }
-        sources.removeAll()
-        watchedPaths.removeAll()
+        sourcesByPath.removeAll()
+        claudeProjectPaths.removeAll()
         for (_, task) in debounceTasks {
             task.cancel()
         }
         debounceTasks.removeAll()
+        lastTriggerTime.removeAll()
     }
 
     private func watchRecentClaudeProjectDirs(in projectsRoot: URL, maxDirectories: Int = 5) {
@@ -71,18 +76,29 @@ actor FileWatcher {
         .sorted { $0.1 > $1.1 }
         .prefix(maxDirectories)
 
+        let desiredPaths = Set(sortedDirs.map { $0.0.path(percentEncoded: false) })
+
+        // Prune evicted or deleted Claude project directory descriptors to prevent FD leaks
+        for stalePath in claudeProjectPaths.subtracting(desiredPaths) {
+            sourcesByPath.removeValue(forKey: stalePath)?.cancel()
+            claudeProjectPaths.remove(stalePath)
+        }
+
         for (dirURL, _) in sortedDirs {
-            watch(directory: dirURL, provider: .claude)
+            let path = dirURL.path(percentEncoded: false)
+            if watch(directory: dirURL, provider: .claude) {
+                claudeProjectPaths.insert(path)
+            }
         }
     }
 
-    private func watch(directory: URL, provider: ProviderType, isProjectRoot: Bool = false) {
+    @discardableResult
+    private func watch(directory: URL, provider: ProviderType, isProjectRoot: Bool = false) -> Bool {
         let path = directory.path(percentEncoded: false)
-        guard !watchedPaths.contains(path), FileManager.default.fileExists(atPath: path) else { return }
+        guard sourcesByPath[path] == nil, FileManager.default.fileExists(atPath: path) else { return false }
 
         let descriptor = open(path, O_EVTONLY)
-        guard descriptor >= 0 else { return }
-        watchedPaths.insert(path)
+        guard descriptor >= 0 else { return false }
 
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: descriptor,
@@ -91,7 +107,7 @@ actor FileWatcher {
         )
 
         source.setEventHandler { [weak self] in
-            Task { [weak self] in
+            Task(priority: .utility) { [weak self] in
                 if isProjectRoot {
                     await self?.watchRecentClaudeProjectDirs(in: directory)
                 }
@@ -104,15 +120,22 @@ actor FileWatcher {
         }
 
         source.resume()
-        sources.append(source)
+        sourcesByPath[path] = source
+        return true
     }
 
     private var lastTriggerTime: [ProviderType: Date] = [:]
-    private let minimumReactiveInterval: TimeInterval = 60.0
+
+    private func minimumReactiveInterval(for provider: ProviderType) -> TimeInterval {
+        switch provider {
+        case .claude: 300.0
+        default: 60.0
+        }
+    }
 
     private func handleTrigger(for provider: ProviderType) {
         let now = Date()
-        if let last = lastTriggerTime[provider], now.timeIntervalSince(last) < minimumReactiveInterval {
+        if let last = lastTriggerTime[provider], now.timeIntervalSince(last) < minimumReactiveInterval(for: provider) {
             return
         }
 

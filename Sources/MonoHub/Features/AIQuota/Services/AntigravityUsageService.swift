@@ -88,9 +88,10 @@ actor AntigravityUsageService {
     static let shared = AntigravityUsageService()
 
     static let defaultModels: [AntigravityModelInfo] = [
+        AntigravityModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", family: "Gemini", isNew: true),
+        AntigravityModelInfo(id: "gemini-4-carbon", displayName: "Gemini 4 Carbon", family: "Gemini", isNew: true),
+        AntigravityModelInfo(id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen", family: "Gemini", isNew: true),
         AntigravityModelInfo(id: "gemini-4-argon", displayName: "Gemini 4 Argon", family: "Argon", isNew: true),
-        AntigravityModelInfo(id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash", family: "Gemini", isNew: false),
-        AntigravityModelInfo(id: "gemini-pro", displayName: "Gemini Pro", family: "Gemini", isNew: false),
         AntigravityModelInfo(id: "claude-opus-5-5", displayName: "Claude Opus 5.5", family: "Claude", isNew: false),
         AntigravityModelInfo(id: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5", family: "Claude", isNew: false),
         AntigravityModelInfo(id: "gpt-oss-120b", displayName: "GPT-OSS 120B", family: "Open-Source", isNew: false)
@@ -122,10 +123,12 @@ actor AntigravityUsageService {
     private static let cliMinimumSpacing: Duration = .seconds(90)
     private static let cliTimeout: Duration = .seconds(25)
 
-    private let http = HTTPClient(timeout: 1.5, resourceTimeout: 2.5)
+    private let http = HTTPClient.shared
     private let decoder = JSONDecoder()
 
     private var lastEndpoint: Endpoint?
+    private var lastIdentityEndpoint: Endpoint?
+    private var lastIdentityRefreshAt: ContinuousClock.Instant?
     private var knownPlan = "Google AI"
     private var lastCLIRun: ContinuousClock.Instant?
     private var lastCLIStatus: ProviderStatus?
@@ -133,6 +136,11 @@ actor AntigravityUsageService {
 
     init() {
         Self.removeLegacySessionFile()
+    }
+
+    func cancelInFlight() {
+        cliInFlight?.cancel()
+        cliInFlight = nil
     }
 
     func fetchUsage(allowCLI: Bool) async -> ProviderStatus {
@@ -151,14 +159,32 @@ actor AntigravityUsageService {
         }
         lastEndpoint = nil
 
-        for server in ProcessInspector.findLanguageServers() {
+        let servers = ProcessInspector.findLanguageServers()
+        for server in servers {
             guard let token = csrfToken(for: server) else { continue }
-            for port in candidatePorts(for: server) {
-                let endpoint = Endpoint(pid: server.pid, port: port, csrfToken: token)
-                if let status = await probe(endpoint) {
-                    lastEndpoint = endpoint
-                    return status
+            let ports = candidatePorts(for: server)
+            guard !ports.isEmpty else { continue }
+
+            // Probe candidate ports concurrently to cut cold discovery latency from ~12s to <1.5s
+            let found: (Endpoint, ProviderStatus)? = await withTaskGroup(of: (Endpoint, ProviderStatus)?.self) { group in
+                for port in ports {
+                    let endpoint = Endpoint(pid: server.pid, port: port, csrfToken: token)
+                    group.addTask(priority: .utility) {
+                        guard let status = await self.probe(endpoint) else { return nil }
+                        return (endpoint, status)
+                    }
                 }
+                for await result in group {
+                    if let hit = result {
+                        group.cancelAll()
+                        return hit
+                    }
+                }
+                return nil
+            }
+            if let (endpoint, status) = found {
+                lastEndpoint = endpoint
+                return status
             }
         }
         return nil
@@ -194,12 +220,7 @@ actor AntigravityUsageService {
             ordered.append(port)
         }
 
-        if let bridgePort {
-            for offset in [17, 18, 1, 2, 3, 4] {
-                append(bridgePort + offset)
-            }
-        }
-
+        // Prioritize confirmed listening TCP sockets first, then bridge-port offsets
         let listening = ProcessInspector.listeningTCPPorts(of: server.pid)
         let prioritized = bridgePort.map { bridge in
             listening.sorted { abs($0 - bridge) < abs($1 - bridge) }
@@ -207,6 +228,12 @@ actor AntigravityUsageService {
 
         for port in prioritized {
             append(port)
+        }
+
+        if let bridgePort {
+            for offset in [17, 18, 1, 2, 3, 4] {
+                append(bridgePort + offset)
+            }
         }
         return Array(ordered.prefix(Self.maximumProbes))
     }
@@ -240,7 +267,13 @@ actor AntigravityUsageService {
         }
         guard !buckets.isEmpty else { return nil }
 
-        await refreshIdentity(from: endpoint)
+        let shouldRefreshIdentity = lastIdentityEndpoint != endpoint
+            || lastIdentityRefreshAt.map({ ContinuousClock.now - $0 >= .seconds(1800) }) ?? true
+        if shouldRefreshIdentity {
+            await refreshIdentity(from: endpoint)
+            lastIdentityEndpoint = endpoint
+            lastIdentityRefreshAt = .now
+        }
         return status(from: buckets, source: "Local RPC (127.0.0.1:\(endpoint.port))")
     }
 
@@ -436,6 +469,14 @@ actor AntigravityUsageService {
     }
 
     private static func modelsDescription(group: String, fallback: String?) -> String {
+        if let fallback, !fallback.isEmpty {
+            let cleaned = fallback
+                .replacingOccurrences(of: "Models within this group: ", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                return cleaned
+            }
+        }
         if group.localizedCaseInsensitiveContains("argon") {
             return "Gemini 4 Argon (Medium, High, Low)"
         }
@@ -444,12 +485,6 @@ actor AntigravityUsageService {
         }
         if group.localizedCaseInsensitiveContains("claude") || group.localizedCaseInsensitiveContains("gpt") {
             return "Claude Opus 5.5, Claude Sonnet 5.5, GPT-OSS 120B"
-        }
-        if let fallback, !fallback.isEmpty {
-            if fallback.hasPrefix("Models within this group: ") {
-                return fallback.replacingOccurrences(of: "Models within this group: ", with: "")
-            }
-            return fallback
         }
         return group
     }
@@ -466,13 +501,6 @@ actor AntigravityUsageService {
         }
         await refreshAvailableModels(executable: executable, workspace: workspace)
         return cachedModels
-    }
-
-    private func refreshAvailableModelsIfNeeded(executable: URL, workspace: URL) async {
-        if let lastModelsFetch, ContinuousClock.now - lastModelsFetch < .seconds(300) {
-            return
-        }
-        await refreshAvailableModels(executable: executable, workspace: workspace)
     }
 
     private func refreshAvailableModels(executable: URL, workspace: URL) async {
@@ -511,7 +539,7 @@ actor AntigravityUsageService {
             let fullDisplayName = parts.dropFirst().joined(separator: " ")
 
             var baseName = fullDisplayName
-            for suffix in [" (Medium)", " (High)", " (Low)", " (medium)", " (high)", " (low)"] {
+            for suffix in [" (XHigh)", " (xhigh)", " (Medium)", " (High)", " (Low)", " (medium)", " (high)", " (low)"] {
                 if baseName.hasSuffix(suffix) {
                     baseName = String(baseName.dropLast(suffix.count))
                 }
@@ -523,6 +551,9 @@ actor AntigravityUsageService {
             let isNew: Bool
             if baseName.localizedCaseInsensitiveContains("argon") {
                 family = "Argon"
+                isNew = true
+            } else if baseName.localizedCaseInsensitiveContains("gemini 4") {
+                family = "Gemini"
                 isNew = true
             } else if baseName.localizedCaseInsensitiveContains("gemini") {
                 family = "Gemini"

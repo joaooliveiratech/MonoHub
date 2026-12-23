@@ -251,19 +251,18 @@ nonisolated final class SwitcherHotkeyManager: Sendable {
             return Unmanaged.passUnretained(event)
         }
 
-        let snapshot = state.withLock { $0 }
-
         switch type {
         case .flagsChanged:
-            return handleFlagsChanged(event, snapshot)
+            return handleFlagsChanged(event)
         case .keyDown:
+            let snapshot = state.withLock { $0 }
             return handleKeyDown(event, snapshot)
         default:
             return Unmanaged.passUnretained(event)
         }
     }
 
-    private func handleFlagsChanged(_ event: CGEvent, _ snapshot: State) -> Unmanaged<CGEvent>? {
+    private func handleFlagsChanged(_ event: CGEvent) -> Unmanaged<CGEvent>? {
         let flags = event.flags
         let shouldConfirm = state.withLock { state -> Bool in
             guard let active = state.activeModifier else { return false }
@@ -289,19 +288,23 @@ nonisolated final class SwitcherHotkeyManager: Sendable {
     }
 
     private func open(appOnly: Bool, trigger: TriggerModifier, snapshot: State, forward: Bool) -> Unmanaged<CGEvent>? {
-        state.withLock {
-            $0.activeModifier = trigger
-            $0.isOverlayVisible = true
+        let wasVisible = state.withLock { state -> Bool in
+            let previous = state.isOverlayVisible
+            state.activeModifier = trigger
+            state.isOverlayVisible = true
+            return previous
         }
-        DispatchQueue.main.async { [self] in
-            MainActor.assumeIsolated {
-                startModifierPolling()
+        if !wasVisible {
+            DispatchQueue.main.async { [self] in
+                MainActor.assumeIsolated {
+                    startModifierPolling()
+                }
             }
         }
         if snapshot.isOverlayVisible {
             return send(.cycle(forward: forward))
         }
-        return send(.open(appOnly: appOnly))
+        return send(.open(appOnly: appOnly, forward: forward))
     }
 
     private func handleKeyDown(_ event: CGEvent, _ snapshot: State) -> Unmanaged<CGEvent>? {

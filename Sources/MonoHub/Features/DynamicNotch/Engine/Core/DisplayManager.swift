@@ -50,6 +50,13 @@ nonisolated struct ScreenNotchGeometry: Sendable, Equatable {
         hasHardwareNotch ? max(notchHeight, 32) + 34 : Self.standardHeaderHeight
     }
 
+    func effectiveHeaderHeight(tabBarStyle: HardwareNotchTabBarStyle) -> CGFloat {
+        if hasHardwareNotch && tabBarStyle == .splitEars {
+            return max(notchHeight, 36)
+        }
+        return expandedHeaderHeight
+    }
+
     var expandedNotchGap: CGFloat {
         hasHardwareNotch ? notchWidth + 16 : 0
     }
@@ -77,6 +84,7 @@ final class DisplayManager {
     @ObservationIgnored private var screenObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var physicalMetricsCache: [String: PhysicalScreenMetrics] = [:]
     @ObservationIgnored private(set) var topBandFrames: [CGRect] = []
+    @ObservationIgnored var onDisplaysChanged: (@MainActor () -> Void)?
 
     private init() {}
 
@@ -132,6 +140,22 @@ final class DisplayManager {
         if infos != screenInfos {
             screenInfos = infos
         }
+        MenuBarSafeAreaMonitor.shared.sync()
+        onDisplaysChanged?()
+    }
+
+    func screen(for screenID: String) -> NSScreen? {
+        NSScreen.screens.first { screenIdentifier(for: $0) == screenID }
+    }
+
+    func geometry(for screenID: String, preferences: NotchPreferences) -> ScreenNotchGeometry {
+        if let screen = screen(for: screenID) {
+            return Self.calculateGeometry(for: screen, preferences: preferences)
+        }
+        if let metrics = physicalMetricsCache[screenID] {
+            return Self.geometry(from: metrics, preferences: preferences)
+        }
+        return Self.calculateGeometry(for: nil, preferences: preferences)
     }
 
     private func cachedMetrics(for screen: NSScreen) -> PhysicalScreenMetrics {
@@ -190,16 +214,20 @@ final class DisplayManager {
         }
 
         let metrics = DisplayManager.shared.cachedMetrics(for: screen)
+        return geometry(from: metrics, preferences: preferences)
+    }
+
+    private static func geometry(from metrics: PhysicalScreenMetrics, preferences: NotchPreferences) -> ScreenNotchGeometry {
         let hasNotch = metrics.safeAreaTop > 0
         var calculatedWidth: CGFloat = preferences.closedNotchWidth
         var calculatedHeight: CGFloat = preferences.closedNotchHeight
 
         if hasNotch {
             calculatedHeight = metrics.safeAreaTop
-            var physicalWidth: CGFloat = 185
+            var physicalWidth: CGFloat = 200
             if let leftPadding = metrics.auxiliaryLeftWidth,
                let rightPadding = metrics.auxiliaryRightWidth {
-                physicalWidth = metrics.frame.width - leftPadding - rightPadding
+                physicalWidth = max(140, metrics.frame.width - leftPadding - rightPadding)
             }
             calculatedWidth = physicalWidth
         } else {

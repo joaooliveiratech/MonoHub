@@ -430,16 +430,30 @@ nonisolated struct ProviderStatus: Identifiable, Equatable, Sendable {
     }
 
     var primaryUsagePercent: Double? {
+        primaryUsagePercent(preferredWindowID: nil)
+    }
+
+    func primaryWindow(preferredWindowID: String?) -> QuotaWindow? {
         guard !windows.isEmpty else { return nil }
-        let peak = peakUsagePercent
-        if peak >= 85.0 {
-            return peak
+        if let preferredWindowID, !preferredWindowID.isEmpty,
+           let matched = windows.first(where: { $0.id == preferredWindowID || $0.name == preferredWindowID }) {
+            return matched
         }
-        let sessionMax = windows.filter(\.isSession).map(\.effectiveUsedPercent).max()
-        if provider == .antigravity, (sessionMax ?? 0) <= 1.0, peak > 1.0 {
-            return peak
+        if let peakWindow = windows.max(by: { $0.effectiveUsedPercent < $1.effectiveUsedPercent }),
+           peakWindow.effectiveUsedPercent >= 85.0 {
+            return peakWindow
         }
-        return sessionMax ?? windows.first?.effectiveUsedPercent
+        let sessionWindow = windows.filter(\.isSession).max(by: { $0.effectiveUsedPercent < $1.effectiveUsedPercent })
+        if provider == .antigravity, (sessionWindow?.effectiveUsedPercent ?? 0) <= 1.0,
+           let peakWindow = windows.max(by: { $0.effectiveUsedPercent < $1.effectiveUsedPercent }),
+           peakWindow.effectiveUsedPercent > 1.0 {
+            return peakWindow
+        }
+        return sessionWindow ?? windows.first
+    }
+
+    func primaryUsagePercent(preferredWindowID: String?) -> Double? {
+        primaryWindow(preferredWindowID: preferredWindowID)?.effectiveUsedPercent
     }
 
     var peakUsagePercent: Double {
@@ -447,7 +461,13 @@ nonisolated struct ProviderStatus: Identifiable, Equatable, Sendable {
     }
 
     var headlineValue: String? {
-        if let percent = primaryUsagePercent { return "\(Int(percent.rounded()))%" }
+        headlineValue(preferredWindowID: nil)
+    }
+
+    func headlineValue(preferredWindowID: String?) -> String? {
+        if let percent = primaryUsagePercent(preferredWindowID: preferredWindowID) {
+            return "\(Int(percent.rounded()))%"
+        }
         return balance?.compact
     }
 

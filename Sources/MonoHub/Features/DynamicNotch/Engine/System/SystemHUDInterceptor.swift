@@ -92,6 +92,7 @@ final class SystemHUDInterceptor {
 
     @ObservationIgnored private var backgroundTap: BackgroundEventTap?
     @ObservationIgnored private var wantsInterception = false
+    @ObservationIgnored private var isPaused = false
     @ObservationIgnored private var activationObserver: (any NSObjectProtocol)?
 
     private init() {}
@@ -132,6 +133,7 @@ final class SystemHUDInterceptor {
 
     func stop() {
         wantsInterception = false
+        isPaused = false
         if let activationObserver {
             NotificationCenter.default.removeObserver(activationObserver)
             self.activationObserver = nil
@@ -139,8 +141,14 @@ final class SystemHUDInterceptor {
         removeTap()
     }
 
-    func reEnableTap() {
-        backgroundTap?.reenable()
+    func setPaused(_ paused: Bool) {
+        guard isPaused != paused else { return }
+        isPaused = paused
+        if paused {
+            removeTap()
+        } else if wantsInterception {
+            installTap()
+        }
     }
 
     fileprivate func handleKey(_ keyCode: Int) {
@@ -174,7 +182,7 @@ final class SystemHUDInterceptor {
     }
 
     private func installTap() {
-        guard wantsInterception, backgroundTap == nil else { return }
+        guard wantsInterception, !isPaused, backgroundTap == nil else { return }
         checkAccessibility()
         guard hasAccessibilityPermission else { return }
 

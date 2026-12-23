@@ -69,8 +69,8 @@ nonisolated enum ProcessInspector {
         guard byteCount > 0 else { return [] }
 
         let stride = MemoryLayout<proc_fdinfo>.stride
-        var descriptors = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(byteCount) / stride)
-        let written = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &descriptors, byteCount)
+        var descriptors = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(byteCount) / stride + 8)
+        let written = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &descriptors, Int32(descriptors.count * stride))
         guard written > 0 else { return [] }
 
         var ports: Set<Int> = []
@@ -133,8 +133,8 @@ nonisolated enum ProcessInspector {
         let byteCount = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
         guard byteCount > 0 else { return [] }
 
-        var pids = [pid_t](repeating: 0, count: Int(byteCount) / MemoryLayout<pid_t>.stride)
-        let written = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, byteCount)
+        var pids = [pid_t](repeating: 0, count: Int(byteCount) / MemoryLayout<pid_t>.stride + 16)
+        let written = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
         guard written > 0 else { return [] }
 
         return pids.prefix(Int(written) / MemoryLayout<pid_t>.stride).filter { $0 > 0 }.reversed()

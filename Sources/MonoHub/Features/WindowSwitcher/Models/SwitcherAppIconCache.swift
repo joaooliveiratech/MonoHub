@@ -2,12 +2,17 @@ import AppKit
 
 enum SwitcherAppIconCache {
     private nonisolated static let pixelSize = 128
+    private static let maxCachedIcons = 128
     private static var icons: [pid_t: CGImage] = [:]
     private static var observers: [any NSObjectProtocol] = []
 
     static func icon(for pid: pid_t) -> CGImage? {
         if let cached = icons[pid] { return cached }
         guard let icon = render(NSRunningApplication(processIdentifier: pid)?.icon) else { return nil }
+        if icons.count >= maxCachedIcons {
+            let livePIDs = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+            icons = icons.filter { livePIDs.contains($0.key) }
+        }
         icons[pid] = icon
         return icon
     }

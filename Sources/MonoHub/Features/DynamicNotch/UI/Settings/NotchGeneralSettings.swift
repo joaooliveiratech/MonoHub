@@ -11,11 +11,19 @@ private enum NotchIdlePreviewStyle: String, CaseIterable {
 struct NotchIdleAnimationSection: View {
     @Bindable private var preferences = NotchPreferences.shared
     @State private var previewStyle: NotchIdlePreviewStyle = DisplayManager.shared.hasPhysicalNotch ? .hardwareCutout : .continuous
+    @State private var selectedCategory: NotchIdleAnimationCategory = .all
 
     private let columns = [
         GridItem(.flexible(), spacing: 8),
         GridItem(.flexible(), spacing: 8)
     ]
+
+    private var filteredAnimations: [NotchIdleAnimation] {
+        guard selectedCategory != .all else { return NotchIdleAnimation.allCases }
+        return NotchIdleAnimation.allCases.filter {
+            $0 == .none || $0 == .random || $0.category == selectedCategory
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -108,7 +116,8 @@ struct NotchIdleAnimationSection: View {
                                     speed: preferences.idleAnimationSpeed,
                                     hasHardwareNotch: previewStyle == .hardwareCutout,
                                     physicalNotchWidth: 112,
-                                    interactionMode: preferences.idleInteractionMode
+                                    interactionMode: preferences.idleInteractionMode,
+                                    isPreview: true
                                 )
                                 .padding(.horizontal, 10)
                             } else {
@@ -139,7 +148,8 @@ struct NotchIdleAnimationSection: View {
                                     hasHardwareNotch: false,
                                     physicalNotchWidth: 0,
                                     interactionMode: preferences.idleInteractionMode,
-                                    compactSingleWing: true
+                                    compactSingleWing: true,
+                                    isPreview: true
                                 )
                                 .padding(.horizontal, 6)
                             }
@@ -284,12 +294,49 @@ struct NotchIdleAnimationSection: View {
 
             Divider()
 
-            Text(localized("Nerd / Geek Animation Style"))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text(localized("Nerd / Geek Animation Style"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer(minLength: 8)
+
+                GlassEffectContainer(spacing: 4) {
+                    HStack(spacing: 2) {
+                        ForEach(NotchIdleAnimationCategory.allCases) { category in
+                            let isSelected = selectedCategory == category
+                            Button {
+                                withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
+                                    selectedCategory = category
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: category.iconName)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text(category.title)
+                                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                                }
+                                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(isSelected ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                                        .shadow(color: .black.opacity(isSelected ? 0.12 : 0), radius: 2, y: 1)
+                                )
+                                .contentShape(Capsule(style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize()
+                        }
+                    }
+                    .padding(2)
+                    .glassEffect(.regular, in: Capsule())
+                }
+            }
 
             LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(NotchIdleAnimation.allCases) { anim in
+                ForEach(filteredAnimations) { anim in
                     let isSelected = preferences.idleAnimation == anim
                     Button {
                         preferences.idleAnimation = anim
@@ -421,7 +468,7 @@ struct NotchIdleAnimationSection: View {
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.white)
                     )
-                EqualizerAnimationView(isAnimating: true, tint: .pink, maxHeight: 11)
+                EqualizerAnimationView(isAnimating: true, tint: .pink, maxHeight: 11, animateWhenClosed: true)
             }
             .frame(maxWidth: .infinity, alignment: hasCutout ? .center : .leading)
 
@@ -442,7 +489,8 @@ struct NotchIdleAnimationSection: View {
                         hasHardwareNotch: false,
                         physicalNotchWidth: 0,
                         interactionMode: preferences.idleInteractionMode,
-                        compactSingleWing: true
+                        compactSingleWing: true,
+                        isPreview: true
                     )
                 } else {
                     HStack(spacing: 4) {
@@ -828,6 +876,14 @@ struct NotchSizeSection: View {
                 .labelsHidden()
                 .frame(width: 250)
             }
+
+            Divider()
+
+            HubToggleRow(
+                title: localized("Keep side wings clear of menu bar items"),
+                subtitle: localized("On a physical Notch, wings shrink so they never touch menu bar icons or the » overflow arrow (requires Accessibility)"),
+                isOn: $preferences.avoidMenuBarItems
+            )
 
             Divider()
 

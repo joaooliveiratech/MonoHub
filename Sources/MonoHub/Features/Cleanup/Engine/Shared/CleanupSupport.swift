@@ -125,6 +125,16 @@ nonisolated enum PathSafety {
         return candidate
     }
 
+    static func trashChild(named name: String, of trashDirectory: URL) -> URL? {
+        guard !name.isEmpty, name.count <= 255 else { return nil }
+        guard name != ".", name != "..", name != ".DS_Store", name != ".localized" else { return nil }
+        guard !name.contains("/"), !name.contains("\0"), !name.contains(":") else { return nil }
+        let parent = trashDirectory.standardizedFileURL
+        let candidate = parent.appendingPathComponent(name).standardizedFileURL
+        guard candidate.deletingLastPathComponent().path == parent.path else { return nil }
+        return candidate
+    }
+
     static func isStrictDescendant(_ url: URL, of root: URL) -> Bool {
         let path = url.standardizedFileURL.path
         let rootPath = root.standardizedFileURL.path
@@ -183,7 +193,30 @@ nonisolated enum PathSafety {
         if (st.st_mode & S_IFMT) == S_IFDIR {
             guard access(path, R_OK | W_OK | X_OK) == 0 else { return false }
             guard let dir = opendir(path) else { return false }
-            closedir(dir)
+            defer { closedir(dir) }
+
+            // Verify immediate non-symlink subdirectories are also readable/writable.
+            // This catches TCC-protected sandbox containers (~/Library/Containers/<id>/Data
+            // carrying com.apple.macl) where the outer folder opens but Data returns EPERM.
+            var checked = 0
+            while let entry = readdir(dir) {
+                let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                    $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) {
+                        String(cString: $0)
+                    }
+                }
+                if name == "." || name == ".." { continue }
+                let childPath = path + "/" + name
+                var childStat = stat()
+                guard lstat(childPath, &childStat) == 0 else { return false }
+                if (childStat.st_flags & immutableMask) != 0 { return false }
+                if (childStat.st_mode & S_IFMT) == S_IFDIR {
+                    guard let subDir = opendir(childPath) else { return false }
+                    closedir(subDir)
+                }
+                checked += 1
+                if checked >= 32 { break }
+            }
         }
         return true
     }
@@ -323,8 +356,13 @@ nonisolated struct RemovalTarget: Sendable, Hashable {
     }
 }
 
+nonisolated struct TrashedItem: Sendable, Equatable, Hashable {
+    let url: URL
+    let size: Int64
+}
+
 nonisolated enum RemovalOutcome: Sendable, Equatable {
-    case removed
+    case removed(trashedURL: URL? = nil)
     case missing
     case refused(String)
     case failed(String)
@@ -332,11 +370,13 @@ nonisolated enum RemovalOutcome: Sendable, Equatable {
 
 nonisolated struct RemovalReport: Sendable {
     var removedURLs: [URL] = []
+    var trashedItems: [TrashedItem] = []
+    var updatedSizes: [URL: Int64] = [:]
     var bytesFreed: Int64 = 0
     var errors: [String] = []
 
     var result: ExecutionResult {
-        ExecutionResult(success: errors.isEmpty, itemsCount: removedURLs.count, bytesFreed: bytesFreed, errors: errors)
+        ExecutionResult(success: errors.isEmpty, itemsCount: removedURLs.count + updatedSizes.count, bytesFreed: bytesFreed, errors: errors)
     }
 }
 
@@ -373,26 +413,180 @@ nonisolated enum SafeFileRemover {
         return nil
     }
 
+    /// Clears user-immutable flags (`UF_IMMUTABLE`) and restores owner write permissions
+    /// on user-owned files/directories inside a validated target so `removeItem` doesn't
+    /// stall halfway through read-only caches (go-build, npm, Cargo) or locked remnants.
+    /// Uses `FTS_PHYSICAL` so symbolic links are never followed.
+    static func prepareForPermanentDeletion(at url: URL) {
+        let uid = getuid()
+        let path = url.standardizedFileURL.path
+        let cPath = strdup(path)
+        defer { free(cPath) }
+        var paths: [UnsafeMutablePointer<CChar>?] = [cPath, nil]
+        guard let fts = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { return }
+        defer { fts_close(fts) }
+
+        while let entry = fts_read(fts) {
+            let info = Int32(entry.pointee.fts_info)
+            guard info == FTS_D || info == FTS_F || info == FTS_DEFAULT else { continue }
+            guard let statp = entry.pointee.fts_statp,
+                  let entryPath = entry.pointee.fts_path else { continue }
+            let st = statp.pointee
+            guard st.st_uid == uid else { continue }
+            if (st.st_flags & UInt32(UF_IMMUTABLE)) != 0 {
+                _ = chflags(entryPath, st.st_flags & ~UInt32(UF_IMMUTABLE))
+            }
+            let mode = st.st_mode & 0o7777
+            let required: mode_t = info == FTS_D ? 0o700 : 0o200
+            if (mode & required) != required {
+                _ = chmod(entryPath, mode | required)
+            }
+        }
+    }
+
+    static func shellQuote(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    static func appleScriptQuote(_ value: String) -> String {
+        "\"" + value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    static func finderDeleteScript(for urls: [URL]) -> String {
+        let statements = urls.map { url in
+            let quoted = appleScriptQuote(url.standardizedFileURL.path)
+            return """
+            try
+                set trashedItem to delete (POSIX file \(quoted) as alias)
+                set end of trashedPaths to POSIX path of (trashedItem as alias)
+            end try
+            """
+        }.joined(separator: "\n")
+
+        return """
+        with timeout of 20 seconds
+            tell application "Finder"
+                set trashedPaths to {}
+                \(statements)
+                set AppleScript's text item delimiters to linefeed
+                return trashedPaths as text
+            end tell
+        end timeout
+        """
+    }
+
     static func remove(_ target: RemovalTarget, mode: DeletionMode, whitelist: WhitelistManager = .shared) -> RemovalOutcome {
         if let reason = validate(target.url, allowedRoots: target.allowedRoots, whitelist: whitelist) {
             return .refused(reason)
         }
         let url = target.url.standardizedFileURL
         let fileManager = FileManager.default
-        guard (try? fileManager.attributesOfItem(atPath: url.path)) != nil else {
-            return .missing
+        do {
+            _ = try fileManager.attributesOfItem(atPath: url.path)
+        } catch {
+            let nsError = error as NSError
+            let isMissing = nsError.code == NSFileReadNoSuchFileError
+                || nsError.code == NSFileNoSuchFileError
+                || (nsError.underlyingErrors.first as NSError?).map { $0.code == Int(ENOENT) } == true
+            if isMissing {
+                return .missing
+            }
+            return .failed(failureMessage(for: error, mode: mode))
         }
         do {
+            var trashedURL: URL?
             switch mode {
             case .moveToTrash:
-                try fileManager.trashItem(at: url, resultingItemURL: nil)
+                var resulting: NSURL?
+                try fileManager.trashItem(at: url, resultingItemURL: &resulting)
+                trashedURL = (resulting as URL?)?.standardizedFileURL
             case .deletePermanently:
-                try fileManager.removeItem(at: url)
+                do {
+                    try fileManager.removeItem(at: url)
+                } catch {
+                    prepareForPermanentDeletion(at: url)
+                    try fileManager.removeItem(at: url)
+                }
             }
-            return .removed
+            if (try? fileManager.attributesOfItem(atPath: url.path)) != nil {
+                return .failed(localized("Item still exists on disk after removal attempt."))
+            }
+            return .removed(trashedURL: trashedURL)
         } catch {
             return .failed(failureMessage(for: error, mode: mode))
         }
+    }
+
+    /// Best-effort cleanup of a directory's contents without deleting the directory itself
+    /// (ideal for fixed cache/container roots like Safari Caches, DerivedData, Mail Downloads).
+    /// Returns `(bytesFreed, remainingBytes, errors)`.
+    static func cleanDirectoryContents(
+        _ target: RemovalTarget,
+        mode: DeletionMode,
+        whitelist: WhitelistManager = .shared
+    ) -> (removedAny: Bool, bytesFreed: Int64, remainingBytes: Int64, errors: [String]) {
+        if let reason = validate(target.url, allowedRoots: target.allowedRoots, whitelist: whitelist) {
+            return (false, 0, target.size, ["\(target.displayName): \(reason)"])
+        }
+        let dirURL = target.url.standardizedFileURL
+        let fileManager = FileManager.default
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: dirURL.path, isDirectory: &isDir) else {
+            return (true, target.size, 0, [])
+        }
+        guard isDir.boolValue else {
+            switch remove(target, mode: mode, whitelist: whitelist) {
+            case .removed:
+                return (true, target.size, 0, [])
+            case .missing:
+                return (true, target.size, 0, [])
+            case .refused(let reason), .failed(let reason):
+                return (false, 0, target.size, ["\(target.displayName): \(reason)"])
+            }
+        }
+
+        let initialSize = max(target.size, DirectorySize.allocatedSize(of: dirURL))
+        guard let children = try? fileManager.contentsOfDirectory(atPath: dirURL.path) else {
+            return (false, 0, initialSize, ["\(target.displayName): \(localized("Permission denied by macOS. Grant Full Disk Access or quit the app using the item."))"])
+        }
+        if children.isEmpty {
+            return (true, initialSize, 0, [])
+        }
+
+        var removedAny = false
+        var errors: [String] = []
+        for childName in children {
+            guard childName != ".", childName != ".." else { continue }
+            let childURL = dirURL.appendingPathComponent(childName).standardizedFileURL
+            if whitelist.blocksRemoval(of: childURL.path) { continue }
+            let childTarget = RemovalTarget(
+                url: childURL,
+                displayName: "\(target.displayName)/\(childName)",
+                size: 0,
+                allowedRoots: target.allowedRoots
+            )
+            switch remove(childTarget, mode: mode, whitelist: whitelist) {
+            case .removed, .missing:
+                removedAny = true
+            case .refused(let reason), .failed(let reason):
+                if mode == .moveToTrash {
+                    // Fallback to permanent delete for stubborn cache/temp children that Trash refuses
+                    if case .removed = remove(childTarget, mode: .deletePermanently, whitelist: whitelist) {
+                        removedAny = true
+                        continue
+                    }
+                }
+                errors.append("\(target.displayName): \(reason)")
+            }
+        }
+
+        let remaining = DirectorySize.allocatedSize(of: dirURL)
+        let freed = max(0, initialSize - remaining)
+        // Deduplicate identical errors per directory
+        let uniqueErrors = Array(NSOrderedSet(array: errors)) as? [String] ?? errors
+        return (removedAny, freed, remaining, uniqueErrors)
     }
 
     static func failureMessage(for error: any Error, mode: DeletionMode) -> String {
@@ -417,8 +611,11 @@ nonisolated enum SafeFileRemover {
             let url = target.url.standardizedFileURL
             guard keptURLs.contains(url), seen.insert(url).inserted else { continue }
             switch remove(target, mode: mode, whitelist: whitelist) {
-            case .removed:
+            case .removed(let trashedURL):
                 report.removedURLs.append(url)
+                if let trashedURL {
+                    report.trashedItems.append(TrashedItem(url: trashedURL, size: target.size))
+                }
                 report.bytesFreed += target.size
             case .missing:
                 continue
@@ -439,8 +636,22 @@ nonisolated struct ProcessOutput: Sendable {
 }
 
 nonisolated enum ProcessRunner {
+    private static func forceStop(_ process: Process) {
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        process.terminate()
+        if pid > 0 {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.75) {
+                if process.isRunning {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+    }
+
     @concurrent
     static func run(_ executablePath: String, _ arguments: [String], timeout: Duration = .seconds(60)) async -> ProcessOutput? {
+        guard !Task.isCancelled else { return nil }
         guard FileManager.default.isExecutableFile(atPath: executablePath) else { return nil }
 
         let process = Process()
@@ -464,23 +675,38 @@ nonisolated enum ProcessRunner {
             return nil
         }
 
+        // Close parent's write handle so EOF is delivered as soon as the child exits
+        try? pipe.fileHandleForWriting.close()
+
         let reader = Task.detached(priority: .utility) {
             pipe.fileHandleForReading.readDataToEndOfFile()
         }
         let watchdog = Task.detached(priority: .utility) {
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled, process.isRunning else { return false }
-            process.terminate()
+            Self.forceStop(process)
             return true
         }
 
         var status: Int32 = -1
-        for await code in exit {
-            status = code
+        await withTaskCancellationHandler {
+            for await code in exit {
+                status = code
+            }
+        } onCancel: {
+            Self.forceStop(process)
         }
+
         watchdog.cancel()
         let timedOut = await watchdog.value
-        let data = await reader.value
+        let data: Data
+        if Task.isCancelled {
+            reader.cancel()
+            try? pipe.fileHandleForReading.close()
+            data = Data()
+        } else {
+            data = await reader.value
+        }
         let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return ProcessOutput(status: status, output: text, timedOut: timedOut)
     }

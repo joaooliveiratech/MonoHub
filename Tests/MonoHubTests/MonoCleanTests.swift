@@ -10,7 +10,7 @@ struct MonoCleanCoreTests {
     @Test("AppInfo satisfies SemVer and zero telemetry contract")
     func appInfoVerification() {
         #expect(AppInfo.name == "MonoHub")
-        #expect(AppInfo.version == "0.17.8")
+        #expect(AppInfo.version == "0.18.0")
         #expect(!AppInfo.privacyStatement.isEmpty)
         #expect(AppInfo.privacyStatement.contains("Zero telemetria"))
     }
@@ -587,11 +587,18 @@ struct MonoCleanSafetyTests {
         #expect(targets.reduce(0) { $0 + $1.size } == 980_010)
     }
 
-    @Test("Finder trash listing parser keeps absolute paths only")
+    @Test("Finder trash listing parser keeps absolute paths and decodes file URLs")
     func finderTrashParsing() {
-        let parsed = SystemCleanEngine.parseFinderTrashListing("1024\t/Users/x/.Trash/a.txt\nbad line\n2048\t/Users/x/.Trash/Folder/\n12\trelative/path")
-        #expect(parsed.map(\.url.path) == ["/Users/x/.Trash/a.txt", "/Users/x/.Trash/Folder"])
-        #expect(parsed.map(\.size) == [1024, 2048])
+        let parsed = SystemCleanEngine.parseFinderTrashListing(
+            "1024\t/Users/x/.Trash/a.txt\nbad line\n2048\t/Users/x/.Trash/Folder/\n0\tfile:///Users/x/.Trash/My%20Folder/\n4096\tfile:///Users/x/.Trash/doc.pdf\n12\trelative/path"
+        )
+        #expect(parsed.map(\.url.path) == [
+            "/Users/x/.Trash/a.txt",
+            "/Users/x/.Trash/Folder",
+            "/Users/x/.Trash/My Folder",
+            "/Users/x/.Trash/doc.pdf"
+        ])
+        #expect(parsed.map(\.size) == [1024, 2048, 0, 4096])
     }
 
     @Test("User temporary directory is removable while other system paths stay protected")
@@ -819,5 +826,270 @@ struct MonoCleanHardeningTests {
         #expect(cmd.contains("mv \"/Library/LaunchDaemons/com.example.daemon.plist\""))
         #expect(cmd.contains(".Trash/com.example.daemon.plist"))
         #expect(!cmd.contains("rm "))
+    }
+
+    @Test("OrphanScanner ignores active browser NativeMessagingHosts stubs and protects macOS 27 system directories")
+    func orphanActiveBrowserStubAndMacOS27Protection() throws {
+        let sandbox = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let installed = InstalledAppIndex(identifiers: ["com.twingate.macos"], names: ["Twingate"])
+
+        // 1. Arc folder containing ONLY an active NativeMessagingHosts manifest pointing to an existing binary
+        let arcStub = sandbox.appendingPathComponent("Arc", isDirectory: true)
+        let activeManifest = arcStub.appendingPathComponent("User Data/NativeMessagingHosts/com.twingate.extensionbroker.json")
+        try FileManager.default.createDirectory(at: activeManifest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{\"name\":\"com.twingate.extensionbroker\",\"path\":\"/bin/ls\"}".write(to: activeManifest, atomically: true, encoding: .utf8)
+        #expect(OrphanScanner.isActiveBrowserIntegrationStub(at: arcStub, installed: installed) == true)
+
+        // 2. Dead stub whose manifest points to a missing binary and unrelated app is NOT active
+        let deadStub = sandbox.appendingPathComponent("OldBrowser", isDirectory: true)
+        let deadManifest = deadStub.appendingPathComponent("User Data/NativeMessagingHosts/com.gone.broker.json")
+        try FileManager.default.createDirectory(at: deadManifest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{\"name\":\"com.gone.broker\",\"path\":\"/Applications/GoneApp.app/Contents/MacOS/Broker\"}".write(to: deadManifest, atomically: true, encoding: .utf8)
+        #expect(OrphanScanner.isActiveBrowserIntegrationStub(at: deadStub, installed: installed) == false)
+
+        // 3. Real Arc folder with actual browser profile files is NOT just a stub
+        try touch(arcStub.appendingPathComponent("User Data/Local State"))
+        #expect(OrphanScanner.isActiveBrowserIntegrationStub(at: arcStub, installed: installed) == false)
+
+        // 4. macOS 27 system directories stay protected
+        for sys27 in ["FoundationModels", "GenerativeModels", "iPhoneMirroring", "LiveActivities", "PrivateCloudCompute", "SpotlightKnowledge"] {
+            #expect(!OrphanScanner.isLikelyOrphanAppName(name: sys27, installed: installed))
+        }
+    }
+
+    @Test("MaintenanceEngine uses macOS 27 newsyslog instead of removed periodic")
+    func maintenanceUsesNewsyslog() {
+        let cmds = MaintenanceEngine.commands(for: "run_periodic_scripts")
+        #expect(cmds == [.administrator(shellCommand: "/usr/sbin/newsyslog")])
+    }
+
+    @Test("CleanupPreferences persists uninstaller view filter toggles")
+    @MainActor
+    func uninstallerFilterPersistence() {
+        let prefs = CleanupPreferences.shared
+        let origRunning = prefs.uninstallerRunningOnly
+        let origHideSystem = prefs.uninstallerHideSystemApps
+        defer {
+            prefs.uninstallerRunningOnly = origRunning
+            prefs.uninstallerHideSystemApps = origHideSystem
+        }
+
+        prefs.uninstallerRunningOnly = true
+        prefs.uninstallerHideSystemApps = true
+        #expect(UserDefaults.standard.bool(forKey: "MonoHub_uninstallerRunningOnly") == true)
+        #expect(UserDefaults.standard.bool(forKey: "MonoHub_uninstallerHideSystemApps") == true)
+
+        prefs.uninstallerRunningOnly = false
+        prefs.uninstallerHideSystemApps = false
+        #expect(UserDefaults.standard.bool(forKey: "MonoHub_uninstallerRunningOnly") == false)
+        #expect(UserDefaults.standard.bool(forKey: "MonoHub_uninstallerHideSystemApps") == false)
+    }
+
+    @Test("PathSafety.trashChild detects trashed dot-folders while excluding Finder metadata")
+    func trashChildValidation() {
+        let trash = URL(fileURLWithPath: "/Users/test/.Trash", isDirectory: true)
+        #expect(PathSafety.trashChild(named: ".build", of: trash)?.lastPathComponent == ".build")
+        #expect(PathSafety.trashChild(named: ".venv", of: trash)?.lastPathComponent == ".venv")
+        #expect(PathSafety.trashChild(named: "Archive.zip", of: trash)?.lastPathComponent == "Archive.zip")
+        #expect(PathSafety.trashChild(named: ".DS_Store", of: trash) == nil)
+        #expect(PathSafety.trashChild(named: ".localized", of: trash) == nil)
+        #expect(PathSafety.trashChild(named: "..", of: trash) == nil)
+        #expect(PathSafety.trashChild(named: "a/b", of: trash) == nil)
+    }
+
+    @Test("ProcessRunner terminates cleanly on timeout without hanging")
+    func processRunnerTimeoutDoesNotHang() async {
+        let output = await ProcessRunner.run("/bin/sleep", ["10"], timeout: .milliseconds(200))
+        #expect(output != nil)
+        #expect(output?.timedOut == true)
+        #expect(output?.succeeded == false)
+    }
+
+    @Test("AppScanner detects system locations, symlinks to /System, and UninstallerModel hides protected apps")
+    @MainActor
+    func uninstallerHidesSystemAndProtectedApps() throws {
+        let sandbox = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+
+        #expect(AppScanner.isSystemAppBundle(at: URL(fileURLWithPath: "/System/Applications/Notes.app")))
+        #expect(AppScanner.isSystemAppBundle(at: URL(fileURLWithPath: "/Applications/Utilities/Feedback Assistant.app")))
+        #expect(AppScanner.isSystemAppBundle(at: URL(fileURLWithPath: "/Applications/Safari.app")))
+
+        let symlinkToSystem = sandbox.appendingPathComponent("FakeSafari.app")
+        try FileManager.default.createSymbolicLink(
+            at: symlinkToSystem,
+            withDestinationURL: URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        )
+        #expect(AppScanner.isSystemAppBundle(at: symlinkToSystem))
+
+        let userApp = AppItem(
+            name: "Zed",
+            bundleIdentifier: "dev.zed.Zed",
+            bundleURL: URL(fileURLWithPath: "/Applications/Zed.app"),
+            isSystemApp: false
+        )
+        let appleApp = AppItem(
+            name: "Safari",
+            bundleIdentifier: "com.apple.Safari",
+            bundleURL: URL(fileURLWithPath: "/Applications/Safari.app"),
+            isSystemApp: true
+        )
+        let appleNonSystemPath = AppItem(
+            name: "Xcode",
+            bundleIdentifier: "com.apple.dt.Xcode",
+            bundleURL: URL(fileURLWithPath: "/Applications/Xcode.app"),
+            isSystemApp: false
+        )
+        let monoHubApp = AppItem(
+            name: "MonoHub",
+            bundleIdentifier: "com.antigravity.monohub",
+            bundleURL: URL(fileURLWithPath: "/Applications/MonoHub.app"),
+            isSystemApp: false
+        )
+        #expect(!userApp.isProtected)
+        #expect(appleApp.isProtected)
+        #expect(appleNonSystemPath.isProtected)
+        #expect(monoHubApp.isProtected)
+    }
+
+    @Test("SafeFileRemover permanently deletes read-only and user-immutable remnants cleanly")
+    func permanentDeletionClearsReadOnlyAndImmutableFlags() throws {
+        let sandbox = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let root = sandbox.appendingPathComponent("Containers", isDirectory: true)
+        let stubbornDir = root.appendingPathComponent("net.whatsapp.WhatsApp/Data", isDirectory: true)
+        let stubbornFile = stubbornDir.appendingPathComponent("locked.db")
+        try touch(stubbornFile)
+
+        // Make file read-only and user-immutable (uchg) and directory read-only
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: stubbornFile.path)
+        _ = chflags(stubbornFile.path, UInt32(UF_IMMUTABLE))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: stubbornDir.path)
+
+        let target = RemovalTarget(
+            url: root.appendingPathComponent("net.whatsapp.WhatsApp"),
+            size: 16,
+            allowedRoots: [root]
+        )
+        let outcome = SafeFileRemover.remove(target, mode: .deletePermanently, whitelist: WhitelistManager(configDirectory: sandbox.appendingPathComponent("wl")))
+        #expect(outcome == .removed(trashedURL: nil))
+        #expect(!FileManager.default.fileExists(atPath: target.url.path))
+    }
+
+    @Test("SafeFileRemover.cleanDirectoryContents empties read-only caches while keeping root folder")
+    func systemCleanDirectoryContentsThoroughness() throws {
+        let sandbox = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let root = sandbox.appendingPathComponent("Caches", isDirectory: true)
+        let cacheDir = root.appendingPathComponent("go-build", isDirectory: true)
+        let file1 = cacheDir.appendingPathComponent("a/obj1")
+        let file2 = cacheDir.appendingPathComponent("b/obj2")
+        try touch(file1)
+        try touch(file2)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: file1.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: file1.deletingLastPathComponent().path)
+
+        let target = RemovalTarget(url: cacheDir, displayName: "Go build", size: 4096, allowedRoots: [root])
+        let wl = WhitelistManager(configDirectory: sandbox.appendingPathComponent("wl"))
+        let res = SafeFileRemover.cleanDirectoryContents(target, mode: .deletePermanently, whitelist: wl)
+        #expect(res.removedAny)
+        #expect(res.errors.isEmpty)
+        #expect(res.remainingBytes == 0)
+        #expect(FileManager.default.fileExists(atPath: cacheDir.path))
+        let remaining = (try? FileManager.default.contentsOfDirectory(atPath: cacheDir.path)) ?? []
+        #expect(remaining.isEmpty)
+    }
+
+    @Test("SystemCleanEngine locations carry bundle identifiers and cleanContentsOnly flags")
+    func systemCleanLocationMetadata() {
+        let zen = SystemCleanEngine.browserLocations.first { $0.label == "Zen Browser" }
+        #expect(zen?.bundleIdentifiers.contains("app.zen-browser.zen") == true)
+        #expect(zen?.cleanContentsOnly == true)
+
+        let safariContainer = SystemCleanEngine.browserLocations.first { $0.label == "Safari (Container)" }
+        #expect(safariContainer?.bundleIdentifiers.contains("com.apple.Safari") == true)
+        #expect(safariContainer?.cleanContentsOnly == true)
+
+        let derived = SystemCleanEngine.developerLocations.first { $0.label == "Xcode DerivedData" }
+        #expect(derived?.bundleIdentifiers.contains("com.apple.dt.Xcode") == true)
+        #expect(derived?.cleanContentsOnly == true)
+    }
+
+    @Test("SystemCleanEngine downloads scan does not skip protected-prefix installers")
+    func systemCleanDownloadsAllowsAllInstallers() throws {
+        let sandbox = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        try touch(sandbox.appendingPathComponent("com.1password.installer.dmg"))
+        try touch(sandbox.appendingPathComponent("normal.dmg"))
+
+        let withPrefix = SystemCleanEngine.cleanableChildren(of: sandbox, skipping: [], applyPrefixBlacklist: true).map(\.lastPathComponent)
+        let withoutPrefix = SystemCleanEngine.cleanableChildren(of: sandbox, skipping: [], applyPrefixBlacklist: false).map(\.lastPathComponent).sorted()
+        #expect(withPrefix == ["normal.dmg"])
+        #expect(withoutPrefix == ["com.1password.installer.dmg", "normal.dmg"])
+    }
+
+    @Test("DiskAnalyzerEngine folder breakdown measures and sorts subdirectories accurately")
+    func diskAnalyzerFolderBreakdown() async throws {
+        let sandbox = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+
+        let bigDir = sandbox.appendingPathComponent("BigFolder", isDirectory: true)
+        let smallDir = sandbox.appendingPathComponent("SmallFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: bigDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: smallDir, withIntermediateDirectories: true)
+        try Data(repeating: 0xAB, count: 65_536).write(to: bigDir.appendingPathComponent("large.bin"))
+        try Data(repeating: 0xCD, count: 4_096).write(to: smallDir.appendingPathComponent("small.bin"))
+
+        let entries = await DiskAnalyzerEngine.shared.scanFolderBreakdown(in: sandbox)
+        #expect(entries.count == 2)
+        #expect(entries.first?.name == "BigFolder")
+        #expect(entries.first?.isDirectory == true)
+        #expect((entries.first?.size ?? 0) > (entries.last?.size ?? 0))
+    }
+
+    @Test("SafeFileRemover.shellQuote and finderDeleteScript escape paths safely")
+    func shellQuoteEscaping() {
+        #expect(SafeFileRemover.shellQuote("/Users/a/My Folder/it's.app") == "'/Users/a/My Folder/it'\\''s.app'")
+        #expect(SafeFileRemover.appleScriptQuote("/Users/a/My \"Dir\"\\x") == "\"/Users/a/My \\\"Dir\\\"\\\\x\"")
+        let script = SafeFileRemover.finderDeleteScript(for: [URL(fileURLWithPath: "/Users/a/Library/Containers/net.whatsapp.WhatsApp.WAAppKitBridgeService")])
+        #expect(script.contains("tell application \"Finder\""))
+        #expect(script.contains("net.whatsapp.WhatsApp.WAAppKitBridgeService"))
+    }
+
+    @Test("PathSafety.isAccessibleAndDeletable rejects containers with unreadable Data subdirectory")
+    func inaccessibleContainerDataRejected() throws {
+        let sandbox = try makeSandbox()
+        defer {
+            _ = chmod(sandbox.appendingPathComponent("container/Data").path, 0o700)
+            try? FileManager.default.removeItem(at: sandbox)
+        }
+        let container = sandbox.appendingPathComponent("container", isDirectory: true)
+        let dataDir = container.appendingPathComponent("Data", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        #expect(PathSafety.isAccessibleAndDeletable(container) == true)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dataDir.path)
+        #expect(PathSafety.isAccessibleAndDeletable(container) == false)
+    }
+
+    @Test("DiskAnalyzerEngine allows uninstalling user apps while protecting system apps")
+    func diskAnalyzerAppUninstallGuard() {
+        let safariEntry = DiskFolderEntry(
+            name: "Safari.app",
+            url: URL(fileURLWithPath: "/Applications/Safari.app"),
+            size: 1000,
+            isDirectory: false
+        )
+        let userEntry = DiskFolderEntry(
+            name: "Zed.app",
+            url: URL(fileURLWithPath: "/Applications/Zed.app"),
+            size: 1000,
+            isDirectory: false
+        )
+        #expect(safariEntry.isAppBundle == true)
+        #expect(DiskAnalyzerEngine.shared.canUninstallApp(safariEntry) == false)
+        #expect(userEntry.isAppBundle == true)
+        #expect(DiskAnalyzerEngine.shared.canUninstallApp(userEntry) == true)
     }
 }

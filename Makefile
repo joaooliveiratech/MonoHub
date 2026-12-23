@@ -5,7 +5,7 @@ APP_DIR = $(BUNDLE_NAME)/Contents
 XCODE_DEV_DIR ?= /Applications/Xcode.app/Contents/Developer
 LOCAL_BIN_DIR ?= $(HOME)/.local/bin
 
-.PHONY: all build test icon app run run-cli install install-local clean
+.PHONY: all build test icon app run run-cli install _install_locked install-local clean
 
 all: app
 
@@ -52,7 +52,25 @@ run-cli: build
 	@echo "==> Executando binário diretamente..."
 	$(BUILD_DIR)/$(APP_NAME)
 
-install: app
+install:
+	@LOCK_DIR="/tmp/monohub-install.lock"; \
+	WAITED=0; \
+	while ! mkdir "$$LOCK_DIR" 2>/dev/null; do \
+		LOCK_PID=$$(cat "$$LOCK_DIR/pid" 2>/dev/null || echo ""); \
+		if [ -n "$$LOCK_PID" ] && ! kill -0 "$$LOCK_PID" 2>/dev/null; then \
+			rm -rf "$$LOCK_DIR"; \
+			continue; \
+		fi; \
+		if [ "$$WAITED" -eq 0 ]; then echo "==> Aguardando outro build/install do MonoHub finalizar (PID $$LOCK_PID)..."; fi; \
+		sleep 2; \
+		WAITED=$$((WAITED + 2)); \
+		if [ "$$WAITED" -ge 300 ]; then echo "==> Timeout aguardando lock $$LOCK_DIR"; exit 1; fi; \
+	done; \
+	echo $$$$ > "$$LOCK_DIR/pid"; \
+	trap 'rm -rf "$$LOCK_DIR"' EXIT INT TERM; \
+	$(MAKE) _install_locked
+
+_install_locked: app
 	@echo "==> Encerrando instâncias antigas (MonoHub, MonoClean, MonoStats, MonoTile, MonoTab, MonoNotch, MonoAiBar, MonoShot) em execução..."
 	@killall -9 $(APP_NAME) MonoClean MonoStats MonoTile monotile MonoTab monotab MonoNotch mononotch MonoAiBar MonoBar MonoShot monoshot 2>/dev/null || true
 	@sleep 0.5

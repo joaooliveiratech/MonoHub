@@ -308,7 +308,7 @@ struct AudioRouteBar: View {
                         .padding(.horizontal, 10)
                 } else {
                     ForEach(deviceManager.availableOutputDevices) { device in
-                        let isSelected = device.id == deviceManager.currentOutputDevice?.id || device.uid == deviceManager.currentOutputDevice?.uid
+                        let isSelected = deviceManager.isCurrentOutput(device)
                         let isPreferred = deviceManager.isPreferredOutput(device)
                         AudioDropdownRow(
                             title: device.name,
@@ -400,7 +400,7 @@ struct AudioRouteBar: View {
                         .padding(.horizontal, 10)
                 } else {
                     ForEach(deviceManager.availableInputDevices) { device in
-                        let isSelected = device.id == deviceManager.currentInputDevice?.id || device.uid == deviceManager.currentInputDevice?.uid
+                        let isSelected = deviceManager.isCurrentInput(device)
                         let isLockedThis = deviceManager.isLockedMicrophone(device)
                         AudioDropdownRow(
                             title: device.name,
@@ -436,7 +436,7 @@ struct AudioRouteBar: View {
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.88))
                         Spacer()
-                        Text(currentMicrophoneModeTitle)
+                        Text(deviceManager.currentMicrophoneModeTitle)
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(deviceManager.isVoiceIsolationActive ? Color.purple : .white.opacity(0.55))
                         Image(systemName: "arrow.up.forward.app")
@@ -452,14 +452,6 @@ struct AudioRouteBar: View {
                 }
                 .buttonStyle(.plain)
             }
-        }
-    }
-
-    private var currentMicrophoneModeTitle: String {
-        switch deviceManager.preferredMicrophoneMode {
-        case .voiceIsolation: return localized("Voice Isolation")
-        case .wideSpectrum: return localized("Wide Spectrum")
-        default: return localized("Standard")
         }
     }
 }

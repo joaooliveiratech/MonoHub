@@ -59,22 +59,53 @@ struct MediaConverterView: View {
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: HubMetrics.sectionSpacing) {
+        let isVideo = queue.selectedTab == .videos
+        let accentColor: Color = isVideo ? .indigo : .teal
 
-                headerBanner
-
-                modeSelectorBar
-
-                settingsSection
-
-                if queue.currentTabItems.isEmpty {
-                    emptyDropZone
-                } else {
-                    queueListSection
-                }
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: localized("Media Converter"),
+                subtitle: localized("Hardware-accelerated conversion and compression (Apple Silicon ARM64)"),
+                systemImage: "arrow.triangle.2.circlepath",
+                tint: accentColor
+            ) {
+                StatusBadge(
+                    localized("Apple Silicon Media Engine"),
+                    icon: "cpu",
+                    color: accentColor
+                )
+            } bottomBar: {
+                HubTabBar(
+                    tabs: Array(MediaConverterTab.allCases),
+                    selection: $queue.selectedTab,
+                    title: { tab in
+                        switch tab {
+                        case .videos: return localized("Videos (%d)", queue.items(for: .videos).count)
+                        case .images: return localized("Images (%d)", queue.items(for: .images).count)
+                        }
+                    },
+                    systemImage: \.iconName,
+                    tint: \.tintColor
+                )
             }
-            .padding(HubMetrics.pagePadding)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: HubMetrics.sectionSpacing) {
+                    HStack {
+                        Spacer()
+                        destinationLocationSelector
+                    }
+
+                    settingsSection
+
+                    if queue.currentTabItems.isEmpty {
+                        emptyDropZone
+                    } else {
+                        queueListSection
+                    }
+                }
+                .padding(HubMetrics.pagePadding)
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !queue.currentTabItems.isEmpty {
@@ -114,59 +145,6 @@ struct MediaConverterView: View {
             return true
         } isTargeted: { targeted in
             isDropTargeted = targeted
-        }
-    }
-
-    private var headerBanner: some View {
-        let isVideo = queue.selectedTab == .videos
-        let accentColor: Color = isVideo ? .indigo : .teal
-
-        return HubPageHeader(
-            title: localized("Media Converter"),
-            subtitle: localized("Hardware-accelerated conversion and compression (Apple Silicon ARM64)"),
-            systemImage: "arrow.triangle.2.circlepath",
-            tint: accentColor
-        ) {
-            HStack(spacing: 6) {
-                Image(systemName: "cpu")
-                    .font(.system(size: 11, weight: .bold))
-                Text(localized("Apple Silicon Media Engine"))
-                    .font(.caption.weight(.semibold))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                Capsule()
-                    .fill(accentColor.opacity(0.12))
-            )
-            .foregroundStyle(accentColor)
-        }
-    }
-
-    private var modeSelectorBar: some View {
-        HStack(spacing: 12) {
-            Picker(localized("Mode"), selection: $queue.selectedTab) {
-                Label {
-                    Text(localized("Videos (%d)", queue.items(for: .videos).count))
-                } icon: {
-                    Image(systemName: "film.stack")
-                }
-                .tag(MediaConverterTab.videos)
-
-                Label {
-                    Text(localized("Images (%d)", queue.items(for: .images).count))
-                } icon: {
-                    Image(systemName: "photo.stack")
-                }
-                .tag(MediaConverterTab.images)
-            }
-            .pickerStyle(.segmented)
-            .controlSize(.regular)
-            .frame(maxWidth: 380)
-
-            Spacer()
-
-            destinationLocationSelector
         }
     }
 

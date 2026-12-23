@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -231,6 +232,42 @@ struct SwitcherNavigationTests {
         vm.closePreview()
         #expect(!vm.isPreviewOpen)
     }
+
+    @Test("Initial selection intelligently targets the next window relative to the active window")
+    func smartInitialSelection() {
+        let windows = [
+            WindowInfo(id: 10, pid: 1, appName: "A", title: "W1", bounds: .zero),
+            WindowInfo(id: 20, pid: 2, appName: "B", title: "W2", bounds: .zero),
+            WindowInfo(id: 30, pid: 3, appName: "C", title: "W3", bounds: .zero)
+        ]
+
+        // Active at index 0: forward picks index 1, backward wraps to last (2)
+        #expect(SwitcherViewModel.initialSelectionIndex(in: windows, activeWindowID: 10, activePID: 1, forward: true) == 1)
+        #expect(SwitcherViewModel.initialSelectionIndex(in: windows, activeWindowID: 10, activePID: 1, forward: false) == 2)
+
+        // Active at middle index (e.g. non-MRU ordering): forward picks 2, backward picks 0
+        #expect(SwitcherViewModel.initialSelectionIndex(in: windows, activeWindowID: 20, activePID: 2, forward: true) == 2)
+        #expect(SwitcherViewModel.initialSelectionIndex(in: windows, activeWindowID: 20, activePID: 2, forward: false) == 0)
+
+        // Active window not in list (e.g. Desktop): forward picks 0 instead of skipping it, backward picks last
+        #expect(SwitcherViewModel.initialSelectionIndex(in: windows, activeWindowID: 999, activePID: 99, forward: true) == 0)
+        #expect(SwitcherViewModel.initialSelectionIndex(in: windows, activeWindowID: 999, activePID: 99, forward: false) == 2)
+
+        // Single window always selects 0
+        #expect(SwitcherViewModel.initialSelectionIndex(in: [windows[0]], activeWindowID: 10, activePID: 1, forward: true) == 0)
+    }
+
+    @Test("Toggling minimized state updates window badge in place")
+    func toggleMinimizedInPlace() {
+        let vm = viewModel(windowCount: 2)
+        #expect(vm.windows[0].isMinimized == false)
+
+        vm.toggleMinimizedState(id: 1)
+        #expect(vm.windows[0].isMinimized == true)
+
+        vm.toggleMinimizedState(id: 1)
+        #expect(vm.windows[0].isMinimized == false)
+    }
 }
 
 @Suite("WindowSwitcher - Activation History")
@@ -243,14 +280,49 @@ struct SwitcherHistoryTests {
     @Test("Most recently focused windows float to the top")
     func recencyOrdering() {
         let history = WindowActivationHistory.shared
+        history.stopObserving()
         let windows = [window(id: 101, pid: 10), window(id: 102, pid: 20), window(id: 103, pid: 30)]
 
-        for w in windows { history.forget(windowID: w.id) }
         history.record(window: windows[2])
         history.record(window: windows[0])
 
         let ordered = history.ordered(windows)
         #expect(ordered.map(\.id) == [101, 103, 102])
+    }
+
+    @Test("External app activation outranks older switcher window activations")
+    func unifiedMonotonicMRU() {
+        let history = WindowActivationHistory.shared
+        history.stopObserving()
+        let safari = window(id: 301, pid: 31)
+        let terminal = window(id: 302, pid: 32)
+        let xcode = window(id: 303, pid: 33)
+
+        // User switched to Safari via switcher earlier
+        history.record(window: safari)
+        // Then clicked Terminal and Xcode externally (app-only activation)
+        history.record(pid: terminal.pid)
+        history.record(pid: xcode.pid)
+
+        let ordered = history.ordered([safari, terminal, xcode])
+        #expect(ordered.map(\.id) == [303, 302, 301])
+    }
+
+    @Test("Multi-window app promotes only its frontmost window on app-only activation")
+    func multiWindowAppOrdering() {
+        let history = WindowActivationHistory.shared
+        history.stopObserving()
+        let codeFront = window(id: 401, pid: 41)
+        let codeBack = window(id: 402, pid: 41)
+        let browser = window(id: 403, pid: 42)
+
+        history.record(window: codeBack)
+        history.record(window: browser)
+        // External app activation for Code when codeFront is now frontmost in z-order
+        history.record(pid: codeFront.pid)
+
+        let ordered = history.ordered([codeFront, browser, codeBack])
+        #expect(ordered.map(\.id) == [401, 403, 402])
     }
 }
 
@@ -406,5 +478,22 @@ struct SwitcherHotkeyTapTests {
 
         let letterW = try key(13)
         #expect(manager.handleEvent(type: .keyDown, event: letterW) != nil)
+    }
+
+    @Test("SwitcherWindowManager excludes NSPanel and ignoresCycle own windows")
+    func ownWindowSwitchability() {
+        let panel = SwitcherPanel()
+        #expect(SwitcherWindowManager.isSwitchableOwnWindow(panel) == false)
+
+        let normalWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        normalWindow.collectionBehavior = [.ignoresCycle]
+        #expect(SwitcherWindowManager.isSwitchableOwnWindow(normalWindow) == false)
+        // Looking up an own window must never trap on negative/unallocated windowNumber (-1)
+        #expect(SwitcherWindowManager.ownWindow(id: 999_999) == nil)
     }
 }

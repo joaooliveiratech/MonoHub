@@ -415,9 +415,17 @@ final class BluetoothManager {
         process.standardError = FileHandle.nullDevice
 
         do {
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            let data: Data = try await withTaskCancellationHandler {
+                try process.run()
+                let output = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                return output
+            } onCancel: {
+                if process.isRunning {
+                    process.terminate()
+                }
+            }
+            guard !Task.isCancelled else { return [:] }
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let list = json["SPBluetoothDataType"] as? [[String: Any]] else {
                 return [:]

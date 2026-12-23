@@ -34,4 +34,51 @@ struct AIQuotaPreferencesTests {
         #expect(enabled.firstIndex(of: .codex)! < enabled.firstIndex(of: .claude)!)
         #expect(enabled == prefs.providerOrder.filter { enabled.contains($0) })
     }
+
+    @Test("Primary provider pinning and tiered alert threshold invariants")
+    func testPrimaryProviderAndAlertThresholds() {
+        let prefs = QuotaPreferencesManager.shared
+        let originalPrimary = prefs.primaryProvider
+        let originalScope = prefs.menuBarScope
+        let originalWarning = prefs.warningThreshold
+        let originalCritical = prefs.criticalThreshold
+        defer {
+            prefs.setPrimaryProvider(originalPrimary)
+            prefs.menuBarScope = originalScope
+            prefs.warningThreshold = originalWarning
+            prefs.criticalThreshold = originalCritical
+        }
+
+        prefs.setPrimaryProvider(.antigravity)
+        #expect(prefs.isProviderEnabled(.antigravity) == true)
+        #expect(prefs.primaryProvider == .antigravity)
+        #expect(prefs.resolvedPrimaryProvider == .antigravity)
+
+        prefs.menuBarScope = .primaryOnly
+        #expect(AIQuotaMenuBarRenderer.visibleProviders() == [.antigravity])
+
+        prefs.warningThreshold = 90.0
+        #expect(prefs.criticalThreshold >= 95.0)
+    }
+
+    @Test("Per-provider preferred window selection persists independently for each provider")
+    func testPerProviderPreferredWindowSelection() {
+        let prefs = QuotaPreferencesManager.shared
+        let originalMap = prefs.primaryWindowByProvider
+        defer {
+            prefs.primaryWindowByProvider = originalMap
+        }
+
+        prefs.setPreferredWindowID("gemini-session", for: .antigravity)
+        prefs.setPreferredWindowID("Weekly", for: .claude)
+
+        #expect(prefs.preferredWindowID(for: .antigravity) == "gemini-session")
+        #expect(prefs.preferredWindowID(for: .claude) == "Weekly")
+        #expect(prefs.preferredWindowID(for: .codex) == nil)
+
+        // Clearing one provider leaves the other intact
+        prefs.setPreferredWindowID(nil, for: .claude)
+        #expect(prefs.preferredWindowID(for: .claude) == nil)
+        #expect(prefs.preferredWindowID(for: .antigravity) == "gemini-session")
+    }
 }

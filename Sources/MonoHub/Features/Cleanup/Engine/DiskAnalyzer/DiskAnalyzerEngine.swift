@@ -6,16 +6,87 @@ nonisolated struct VolumeStats: Sendable {
     let freeBytes: Int64
     let availableBytes: Int64
     let usedBytes: Int64
+    let purgeableBytes: Int64
+
+    init(
+        totalBytes: Int64,
+        freeBytes: Int64,
+        availableBytes: Int64,
+        usedBytes: Int64,
+        purgeableBytes: Int64 = 0
+    ) {
+        self.totalBytes = totalBytes
+        self.freeBytes = freeBytes
+        self.availableBytes = availableBytes
+        self.usedBytes = usedBytes
+        self.purgeableBytes = purgeableBytes
+    }
 
     var usedPercentage: Double {
         guard totalBytes > 0 else { return 0 }
-        return Double(usedBytes) / Double(totalBytes)
+        return min(1.0, max(0.0, Double(usedBytes) / Double(totalBytes)))
     }
 
     var formattedTotal: String { Formatting.bytes(totalBytes) }
     var formattedUsed: String { Formatting.bytes(usedBytes) }
     var formattedFree: String { Formatting.bytes(freeBytes) }
+    var formattedAvailable: String { Formatting.bytes(availableBytes) }
+    var formattedPurgeable: String { Formatting.bytes(purgeableBytes) }
     var formattedPercentage: String { Formatting.percentage(usedPercentage) }
+}
+
+nonisolated struct DiskFolderEntry: Identifiable, Sendable, Equatable {
+    let id: UUID
+    let name: String
+    let url: URL
+    let size: Int64
+    let isDirectory: Bool
+    let icon: String
+
+    var formattedSize: String { Formatting.bytes(size) }
+    var isAppBundle: Bool { url.pathExtension.lowercased() == "app" }
+
+    func makeAppItem(running: [RunningAppSnapshot]) -> AppItem? {
+        guard isAppBundle else { return nil }
+        let standardized = url.standardizedFileURL
+        let resolved = standardized.resolvingSymlinksInPath()
+        let info = Bundle(url: standardized)?.infoDictionary
+        let identifier = (info?["CFBundleIdentifier"] as? String) ?? ""
+        let appName = (info?["CFBundleDisplayName"] as? String)
+            ?? (info?["CFBundleName"] as? String)
+            ?? standardized.deletingPathExtension().lastPathComponent
+        let version = (info?["CFBundleShortVersionString"] as? String)
+            ?? (info?["CFBundleVersion"] as? String)
+            ?? "—"
+        let runningIds = Set(running.map(\.bundleIdentifier).filter { !$0.isEmpty })
+        let runningPaths = Set(running.map(\.bundlePath).filter { !$0.isEmpty })
+        return AppItem(
+            name: appName,
+            bundleIdentifier: identifier,
+            bundleURL: standardized,
+            version: version,
+            isSystemApp: AppScanner.isSystemAppBundle(at: standardized),
+            isRunning: runningPaths.contains(standardized.path)
+                || runningPaths.contains(resolved.path)
+                || (!identifier.isEmpty && runningIds.contains(identifier))
+        )
+    }
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        url: URL,
+        size: Int64,
+        isDirectory: Bool = true,
+        icon: String = "folder.fill"
+    ) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.size = size
+        self.isDirectory = isDirectory
+        self.icon = icon
+    }
 }
 
 nonisolated final class DiskAnalyzerEngine: Sendable {
@@ -26,6 +97,29 @@ nonisolated final class DiskAnalyzerEngine: Sendable {
     private init() {}
 
     func getVolumeStats(for path: String = "/") -> VolumeStats {
+        let url = URL(fileURLWithPath: path)
+        let keys: Set<URLResourceKey> = [
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey
+        ]
+        if let values = try? url.resourceValues(forKeys: keys),
+           let total = values.volumeTotalCapacity, total > 0 {
+            let total64 = Int64(total)
+            let free64 = Int64(values.volumeAvailableCapacity ?? 0)
+            let important64 = values.volumeAvailableCapacityForImportantUsage ?? free64
+            let available64 = max(free64, important64)
+            let purgeable64 = max(0, available64 - free64)
+            let used64 = max(0, total64 - available64)
+            return VolumeStats(
+                totalBytes: total64,
+                freeBytes: available64,
+                availableBytes: available64,
+                usedBytes: used64,
+                purgeableBytes: purgeable64
+            )
+        }
+
         var stat = statfs()
         guard statfs(path, &stat) == 0 else {
             return VolumeStats(totalBytes: 0, freeBytes: 0, availableBytes: 0, usedBytes: 0)
@@ -46,9 +140,149 @@ nonisolated final class DiskAnalyzerEngine: Sendable {
 
     static var scanDirectories: [URL] {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        return ["Downloads", "Documents", "Desktop", "Movies", "Music"].map {
+        return ["Downloads", "Documents", "Desktop", "Movies", "Music", "Pictures"].map {
             home.appendingPathComponent($0, isDirectory: true)
         }
+    }
+
+    static var topLevelBreakdownDirectories: [(name: String, url: URL, icon: String)] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let fm = FileManager.default
+        var candidates: [(String, URL, String)] = [
+            ("Applications", URL(fileURLWithPath: "/Applications", isDirectory: true), "app.badge"),
+            ("Library", home.appendingPathComponent("Library", isDirectory: true), "books.vertical"),
+            ("Downloads", home.appendingPathComponent("Downloads", isDirectory: true), "arrow.down.circle"),
+            ("Documents", home.appendingPathComponent("Documents", isDirectory: true), "doc.text"),
+            ("Desktop", home.appendingPathComponent("Desktop", isDirectory: true), "menubar.dock.rectangle"),
+            ("Movies", home.appendingPathComponent("Movies", isDirectory: true), "film"),
+            ("Music", home.appendingPathComponent("Music", isDirectory: true), "music.note"),
+            ("Pictures", home.appendingPathComponent("Pictures", isDirectory: true), "photo")
+        ]
+        for devName in ["dev", "Developer", "Projects", "Code"] {
+            let devURL = home.appendingPathComponent(devName, isDirectory: true)
+            if fm.fileExists(atPath: devURL.path) {
+                candidates.append((devName, devURL, "chevron.left.forwardslash.chevron.right"))
+            }
+        }
+        return candidates.filter { fm.fileExists(atPath: $0.1.path) }
+    }
+
+    static var removableBreakdownRoots: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let names = ["Downloads", "Documents", "Desktop", "Movies", "Music", "Pictures", "dev", "Developer", "Projects", "Code"]
+        return names.map { home.appendingPathComponent($0, isDirectory: true) }
+    }
+
+    func canUninstallApp(_ entry: DiskFolderEntry) -> Bool {
+        guard entry.isAppBundle else { return false }
+        let standardized = entry.url.standardizedFileURL
+        guard !AppScanner.isSystemAppBundle(at: standardized) else { return false }
+        let info = Bundle(url: standardized)?.infoDictionary
+        let identifier = (info?["CFBundleIdentifier"] as? String) ?? ""
+        if identifier.lowercased().hasPrefix("com.apple.") || identifier == Bundle.main.bundleIdentifier {
+            return false
+        }
+        return !WhitelistManager.shared.isWhitelisted(path: standardized.path)
+    }
+
+    func canRemoveDirectly(_ entry: DiskFolderEntry) -> Bool {
+        guard !entry.isAppBundle else { return false }
+        guard SafeFileRemover.validate(entry.url, allowedRoots: Self.removableBreakdownRoots) == nil else {
+            return false
+        }
+        return PathSafety.isAccessibleAndDeletable(entry.url)
+    }
+
+    func removeBreakdownEntry(_ entry: DiskFolderEntry, options: CleanupOptions) async -> RemovalReport {
+        let target = RemovalTarget(
+            url: entry.url,
+            displayName: entry.name,
+            size: entry.size,
+            allowedRoots: Self.removableBreakdownRoots
+        )
+        return await CleanupExecutor.execute(
+            [target],
+            options: options,
+            action: localized("Disk Analysis Removal"),
+            details: { report in localized("Removed %d items from Disk Analysis", report.removedURLs.count) }
+        )
+    }
+
+    @concurrent
+    func scanFolderBreakdown(
+        in directory: URL? = nil,
+        progress: ProgressReporter = .silent
+    ) async -> [DiskFolderEntry] {
+        let fm = FileManager.default
+        struct PendingEntry: Sendable {
+            let name: String
+            let url: URL
+            let isDirectory: Bool
+            let icon: String
+        }
+
+        var pending: [PendingEntry] = []
+        if let directory {
+            progress.report(ScanProgress(message: localized("Analyzing %@…", directory.lastPathComponent)), force: true)
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]
+            guard let contents = try? fm.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsHiddenFiles]
+            ) else { return [] }
+
+            for child in contents {
+                if Task.isCancelled { return [] }
+                let values = try? child.resourceValues(forKeys: keys)
+                if values?.isSymbolicLink == true { continue }
+                let isDir = values?.isDirectory == true
+                let isPackage = values?.isPackage == true
+                let icon: String
+                if isPackage {
+                    icon = "shippingbox"
+                } else if isDir {
+                    icon = "folder.fill"
+                } else {
+                    icon = LargeFileType.detect(for: child).systemIcon
+                }
+                pending.append(PendingEntry(
+                    name: child.lastPathComponent,
+                    url: child.standardizedFileURL,
+                    isDirectory: isDir && !isPackage,
+                    icon: icon
+                ))
+            }
+        } else {
+            progress.report(ScanProgress(message: localized("Analyzing disk folders…")), force: true)
+            for item in Self.topLevelBreakdownDirectories {
+                pending.append(PendingEntry(
+                    name: item.name,
+                    url: item.url.standardizedFileURL,
+                    isDirectory: true,
+                    icon: item.icon
+                ))
+            }
+        }
+
+        guard !pending.isEmpty else { return [] }
+        let total = pending.count
+        let sizes = await DirectorySize.allocatedSizes(of: pending.map(\.url)) { done in
+            progress.report(ScanProgress(message: localized("Calculating sizes…"), completed: done, total: total))
+        }
+        if Task.isCancelled { return [] }
+
+        return pending.compactMap { entry in
+            let size = sizes[entry.url] ?? 0
+            guard size > 0 else { return nil }
+            return DiskFolderEntry(
+                name: entry.name,
+                url: entry.url,
+                size: size,
+                isDirectory: entry.isDirectory,
+                icon: entry.icon
+            )
+        }
+        .sorted { $0.size > $1.size }
     }
 
     private static let resourceKeys: Set<URLResourceKey> = [

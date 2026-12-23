@@ -7,6 +7,7 @@ enum SwitcherFeature: FeatureModule {
     private(set) static var isActive = false
     private static var isObservingPreferences = false
     private static var accessibilityObservers: [any NSObjectProtocol] = []
+    private static var powerObservers: [any NSObjectProtocol] = []
 
     static func activate() {
         guard !isActive else { return }
@@ -21,6 +22,7 @@ enum SwitcherFeature: FeatureModule {
         SwitcherStatusItemController.shared.setVisible(prefs.showMenuBarIcon)
         SwitcherPanelController.shared.warmUp()
         startHotkeys()
+        startPowerObservers()
         observePreferences()
     }
 
@@ -28,6 +30,7 @@ enum SwitcherFeature: FeatureModule {
         guard isActive else { return }
         isActive = false
 
+        stopPowerObservers()
         stopWaitingForAccessibility()
         SwitcherHotkeyManager.shared.stop()
         SwitcherHotkeyManager.shared.delegate = nil
@@ -36,6 +39,47 @@ enum SwitcherFeature: FeatureModule {
         SwitcherAppIconCache.stopObserving()
         WindowActivationHistory.shared.stopObserving()
         SwitcherStatusItemController.shared.setVisible(false)
+    }
+
+    private static func startPowerObservers() {
+        guard powerObservers.isEmpty else { return }
+        let suspend: @Sendable (Notification) -> Void = { _ in
+            Task { @MainActor in
+                guard isActive else { return }
+                SwitcherPanelController.shared.suspendForSleepOrLock()
+            }
+        }
+        powerObservers = [
+            DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("com.apple.screenIsLocked"),
+                object: nil,
+                queue: .main,
+                using: suspend
+            ),
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.screensDidSleepNotification,
+                object: nil,
+                queue: .main,
+                using: suspend
+            ),
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification,
+                object: nil,
+                queue: .main,
+                using: suspend
+            )
+        ]
+    }
+
+    private static func stopPowerObservers() {
+        guard powerObservers.count == 3 else {
+            powerObservers.removeAll()
+            return
+        }
+        DistributedNotificationCenter.default().removeObserver(powerObservers[0])
+        NSWorkspace.shared.notificationCenter.removeObserver(powerObservers[1])
+        NSWorkspace.shared.notificationCenter.removeObserver(powerObservers[2])
+        powerObservers.removeAll()
     }
 
     private static func startHotkeys() {

@@ -8,6 +8,7 @@ struct NotchIdleAnimationView: View {
     let physicalNotchWidth: CGFloat
     var interactionMode: NotchIdleInteractionMode = NotchPreferences.shared.idleInteractionMode
     var compactSingleWing: Bool = false
+    var isPreview: Bool = false
 
     init(
         animation: NotchIdleAnimation,
@@ -15,7 +16,8 @@ struct NotchIdleAnimationView: View {
         hasHardwareNotch: Bool = false,
         physicalNotchWidth: CGFloat = 185,
         interactionMode: NotchIdleInteractionMode = NotchPreferences.shared.idleInteractionMode,
-        compactSingleWing: Bool = false
+        compactSingleWing: Bool = false,
+        isPreview: Bool = false
     ) {
         self.style = animation
         self.speedMultiplier = speed
@@ -23,6 +25,7 @@ struct NotchIdleAnimationView: View {
         self.physicalNotchWidth = physicalNotchWidth
         self.interactionMode = interactionMode
         self.compactSingleWing = compactSingleWing
+        self.isPreview = isPreview
     }
 
     private static let matrixGlyphs: [String] = [
@@ -43,16 +46,13 @@ struct NotchIdleAnimationView: View {
         "brew upgrade --greedy"
     ]
 
-    private static let elvishRunes: [String] = ["◈", "⌇", "⟡", "⟠", "❖", "✧"]
-
     var body: some View {
         let controller = NotchWindowController.shared
         let monitor = IdleInteractionMonitor.shared
         let isInteracting = monitor.isInteracting
         let shouldPause = style == .none
             || controller.isDisplayAsleep
-            || AppExclusionManager.shared.isSuppressed
-            || controller.isExpanded
+            || (!isPreview && (AppExclusionManager.shared.isSuppressed || controller.isExpanded))
             || (interactionMode != .alwaysActive && !isInteracting)
         let renderDate = shouldPause ? Date() : monitor.tickDate
 
@@ -60,12 +60,12 @@ struct NotchIdleAnimationView: View {
             renderedContent(at: renderDate, size: geo.size)
         }
         .onAppear {
-            guard NotchFeature.isRunning else { return }
+            guard NotchFeature.isRunning || isPreview else { return }
             monitor.ensureStarted()
-            monitor.registerActiveView()
+            monitor.registerActiveView(isPreview: isPreview)
         }
         .onDisappear {
-            monitor.unregisterActiveView()
+            monitor.unregisterActiveView(isPreview: isPreview)
         }
         .onChange(of: style) { _, newStyle in
             guard NotchFeature.isRunning else { return }
@@ -166,14 +166,7 @@ struct NotchIdleAnimationView: View {
                 bongoCatPawRight(t: t, snapshot: snapshot)
             }
         case .lordOfTheRings:
-            HStack(spacing: 5) {
-                sauronEyeCanvas(t: t, snapshot: snapshot, compact: true)
-                    .frame(width: 24, height: 22)
-                if size.width >= 52 {
-                    oneRingCanvas(t: t, snapshot: snapshot, compact: true)
-                        .frame(width: 24, height: 22)
-                }
-            }
+            gandalfVsBalrogCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: true)
         case .samurai:
             if size.width >= 56 {
                 HStack(spacing: 4) {
@@ -208,12 +201,8 @@ struct NotchIdleAnimationView: View {
             }
         case .matrix:
             matrixRainCanvas(t: t, snapshot: snapshot, seedOffset: 7)
-        case .nyanCat:
-            if size.width >= 56 {
-                nyanCatFullScene(t: t, snapshot: snapshot)
-            } else {
-                nyanCatTrailWing(t: t, snapshot: snapshot, isRightWing: true)
-            }
+        case .tetris:
+            tetrisFullScene(t: t, snapshot: snapshot)
         case .dinoRunner:
             dinoRunnerScene(t: t, snapshot: snapshot)
         case .spaceInvaders:
@@ -225,6 +214,18 @@ struct NotchIdleAnimationView: View {
             } else {
                 spaceInvadersWing(t: t, snapshot: snapshot, isRightWing: true)
             }
+        case .superMario:
+            superMarioCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: true)
+        case .sonic:
+            sonicCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: true)
+        case .zelda:
+            zeldaCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: true)
+        case .dragonBall:
+            dragonBallCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: true)
+        case .pong:
+            pongFullScene(t: t, snapshot: snapshot)
+        case .ironMan:
+            ironManCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: true)
         }
     }
 
@@ -241,7 +242,7 @@ struct NotchIdleAnimationView: View {
         case .bongoCat, .random:
             bongoCatTerminalLeft(t: t, snapshot: snapshot)
         case .lordOfTheRings:
-            sauronEyeCanvas(t: t, snapshot: snapshot, compact: false)
+            gandalfVsBalrogCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: false)
         case .samurai:
             samuraiSakuraLeft(t: t, snapshot: snapshot)
         case .starWars:
@@ -252,12 +253,24 @@ struct NotchIdleAnimationView: View {
             pacmanWing(t: t, snapshot: snapshot, size: size, isRightWing: false)
         case .matrix:
             matrixRainCanvas(t: t, snapshot: snapshot, seedOffset: 0)
-        case .nyanCat:
-            nyanCatTrailWing(t: t, snapshot: snapshot, isRightWing: false)
+        case .tetris:
+            tetrisCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: false)
         case .dinoRunner:
             dinoRunnerScene(t: t, snapshot: snapshot)
         case .spaceInvaders:
             spaceInvadersWing(t: t, snapshot: snapshot, isRightWing: false)
+        case .superMario:
+            superMarioCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: false)
+        case .sonic:
+            sonicCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: false)
+        case .zelda:
+            zeldaCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: false)
+        case .dragonBall:
+            dragonBallCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: false)
+        case .pong:
+            pongWingCanvas(t: t, snapshot: snapshot, isRightWing: false)
+        case .ironMan:
+            ironManCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: false)
         }
     }
 
@@ -274,7 +287,7 @@ struct NotchIdleAnimationView: View {
         case .bongoCat, .random:
             bongoCatPawRight(t: t, snapshot: snapshot)
         case .lordOfTheRings:
-            oneRingCanvas(t: t, snapshot: snapshot, compact: false)
+            gandalfVsBalrogCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: false)
         case .samurai:
             samuraiRoninRight(t: t, snapshot: snapshot, includeMoon: false)
         case .starWars:
@@ -285,12 +298,24 @@ struct NotchIdleAnimationView: View {
             pacmanWing(t: t, snapshot: snapshot, size: size, isRightWing: true)
         case .matrix:
             matrixRainCanvas(t: t, snapshot: snapshot, seedOffset: 17)
-        case .nyanCat:
-            nyanCatTrailWing(t: t, snapshot: snapshot, isRightWing: true)
+        case .tetris:
+            tetrisCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: false)
         case .dinoRunner:
             dinoScoreWing(t: t, snapshot: snapshot)
         case .spaceInvaders:
             spaceInvadersWing(t: t, snapshot: snapshot, isRightWing: true)
+        case .superMario:
+            superMarioCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: false)
+        case .sonic:
+            sonicCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: false)
+        case .zelda:
+            zeldaCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: false)
+        case .dragonBall:
+            dragonBallCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: false)
+        case .pong:
+            pongWingCanvas(t: t, snapshot: snapshot, isRightWing: true)
+        case .ironMan:
+            ironManCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: false)
         }
     }
 
@@ -311,10 +336,7 @@ struct NotchIdleAnimationView: View {
                 bongoCatPawRight(t: t, snapshot: snapshot)
             }
         case .lordOfTheRings:
-            HStack(spacing: 8) {
-                sauronEyeCanvas(t: t, snapshot: snapshot, compact: false)
-                oneRingCanvas(t: t, snapshot: snapshot, compact: false)
-            }
+            gandalfVsBalrogFullScene(t: t, snapshot: snapshot)
         case .samurai:
             HStack(spacing: 6) {
                 samuraiSakuraLeft(t: t, snapshot: snapshot)
@@ -331,8 +353,8 @@ struct NotchIdleAnimationView: View {
             pacmanFullScene(t: t, snapshot: snapshot)
         case .matrix:
             matrixRainCanvas(t: t, snapshot: snapshot, seedOffset: 0)
-        case .nyanCat:
-            nyanCatFullScene(t: t, snapshot: snapshot)
+        case .tetris:
+            tetrisFullScene(t: t, snapshot: snapshot)
         case .dinoRunner:
             HStack(spacing: 8) {
                 dinoRunnerScene(t: t, snapshot: snapshot)
@@ -344,6 +366,21 @@ struct NotchIdleAnimationView: View {
                 Spacer(minLength: 4)
                 spaceInvadersWing(t: t, snapshot: snapshot, isRightWing: true)
             }
+        case .superMario:
+            HStack(spacing: 8) {
+                superMarioCanvas(t: t, snapshot: snapshot, isRightWing: false, compact: false)
+                superMarioCanvas(t: t, snapshot: snapshot, isRightWing: true, compact: false)
+            }
+        case .sonic:
+            sonicFullScene(t: t, snapshot: snapshot)
+        case .zelda:
+            zeldaFullScene(t: t, snapshot: snapshot)
+        case .dragonBall:
+            dragonBallFullScene(t: t, snapshot: snapshot)
+        case .pong:
+            pongFullScene(t: t, snapshot: snapshot)
+        case .ironMan:
+            ironManFullScene(t: t, snapshot: snapshot)
         }
     }
 
@@ -492,114 +529,6 @@ struct NotchIdleAnimationView: View {
                 ctx.fill(Path(ellipseIn: rightPaw), with: .color(.white))
             }
             .frame(width: 36, height: 24)
-        }
-    }
-
-    private func sauronEyeCanvas(t: Double, snapshot: IdleInteractionSnapshot, compact: Bool) -> some View {
-        Canvas { ctx, size in
-            let w = size.width
-            let h = size.height
-            let cy = h * 0.5
-            let eyeX: CGFloat = compact ? (w * 0.5) : min(22, w * 0.42)
-            let flare = snapshot.isActiveNow ? (0.85 + 0.15 * sin(t * 6.0)) : (0.55 + 0.15 * sin(snapshot.ambientTime * 2.0))
-
-            let auraRect = CGRect(x: eyeX - 12, y: cy - 8.5, width: 24, height: 17)
-            ctx.fill(
-                Path(ellipseIn: auraRect),
-                with: .color(Color(red: 1.0, green: 0.25, blue: 0.0).opacity(0.32 * flare))
-            )
-
-            var leftSpire = Path()
-            leftSpire.move(to: CGPoint(x: eyeX - 11.5, y: cy + 9))
-            leftSpire.addLine(to: CGPoint(x: eyeX - 9.0, y: cy - 9.5))
-            leftSpire.addLine(to: CGPoint(x: eyeX - 6.5, y: cy + 9))
-            leftSpire.closeSubpath()
-            ctx.fill(leftSpire, with: .color(Color(white: 0.18)))
-
-            var rightSpire = Path()
-            rightSpire.move(to: CGPoint(x: eyeX + 6.5, y: cy + 9))
-            rightSpire.addLine(to: CGPoint(x: eyeX + 9.0, y: cy - 9.5))
-            rightSpire.addLine(to: CGPoint(x: eyeX + 11.5, y: cy + 9))
-            rightSpire.closeSubpath()
-            ctx.fill(rightSpire, with: .color(Color(white: 0.18)))
-
-            let eyeRect = CGRect(x: eyeX - 8.5, y: cy - 4.5, width: 17, height: 9)
-            ctx.fill(Path(ellipseIn: eyeRect), with: .color(Color(red: 1.0, green: 0.48, blue: 0.05)))
-            let innerEye = CGRect(x: eyeX - 6.2, y: cy - 3.2, width: 12.4, height: 6.4)
-            ctx.fill(Path(ellipseIn: innerEye), with: .color(Color(red: 1.0, green: 0.82, blue: 0.15)))
-
-            let gazeOffset = CGFloat(sin(t * 1.9) * 2.0)
-            let slitW: CGFloat = snapshot.isActiveNow ? 1.5 : 2.1
-            let slitRect = CGRect(x: eyeX + gazeOffset - slitW * 0.5, y: cy - 4.0, width: slitW, height: 8.0)
-            ctx.fill(Path(ellipseIn: slitRect), with: .color(.black))
-
-            if !compact && w > 36 {
-                for e in 0..<3 {
-                    let phase = (t * (0.8 + Double(e) * 0.25) + Double(e) * 0.33).truncatingRemainder(dividingBy: 1.0)
-                    let ex = eyeX + 13 + CGFloat(phase) * max(8, w - eyeX - 16)
-                    let ey = cy + CGFloat(sin(t * 3.0 + Double(e) * 2.0) * 4.0)
-                    let emberSize: CGFloat = snapshot.isActiveNow ? 2.2 : 1.5
-                    ctx.fill(
-                        Path(ellipseIn: CGRect(x: ex, y: ey, width: emberSize, height: emberSize)),
-                        with: .color(e % 2 == 0 ? .orange : .yellow)
-                    )
-                }
-            }
-        }
-    }
-
-    private func oneRingCanvas(t: Double, snapshot: IdleInteractionSnapshot, compact: Bool) -> some View {
-        Canvas { ctx, size in
-            let w = size.width
-            let cy = size.height * 0.5
-            let rx: CGFloat = compact ? (w * 0.5) : max(16, w - 16)
-            let isBlazing = snapshot.isActiveNow
-
-            if !compact && w > 38 {
-                let runeCount = min(3, Int((w - 28) / 10))
-                for i in 0..<runeCount {
-                    let runeIdx = (abs(snapshot.strokeCount) + i) % Self.elvishRunes.count
-                    let rune = Self.elvishRunes[runeIdx]
-                    let alpha = isBlazing ? (0.75 + 0.25 * sin(t * 5.0 + Double(i))) : 0.28
-                    let text = Text(rune)
-                        .font(.system(size: 8.5, weight: .bold, design: .serif))
-                        .foregroundStyle(Color(red: 1.0, green: isBlazing ? 0.52 : 0.72, blue: 0.12).opacity(alpha))
-                    let tx = rx - 15 - CGFloat(i) * 9.5
-                    if tx > 6 {
-                        ctx.draw(text, at: CGPoint(x: tx, y: cy))
-                    }
-                }
-            }
-
-            if isBlazing {
-                let glowRect = CGRect(x: rx - 10, y: cy - 10, width: 20, height: 20)
-                ctx.fill(Path(ellipseIn: glowRect), with: .color(Color.orange.opacity(0.28)))
-            }
-
-            let wobble = CGFloat(sin(t * 2.4) * 1.2)
-            let ringRect = CGRect(x: rx - 7.5, y: cy - 6.5, width: 15.0, height: 13.0 + wobble * 0.4)
-            let ringPath = Path(ellipseIn: ringRect)
-            ctx.stroke(
-                ringPath,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        Color(red: 1.0, green: 0.92, blue: 0.42),
-                        Color(red: 0.95, green: 0.62, blue: 0.10),
-                        Color(red: 1.0, green: 0.85, blue: 0.30)
-                    ]),
-                    startPoint: CGPoint(x: rx - 7, y: cy - 7),
-                    endPoint: CGPoint(x: rx + 7, y: cy + 7)
-                ),
-                lineWidth: 3.2
-            )
-
-            if isBlazing {
-                ctx.stroke(
-                    Path(ellipseIn: ringRect.insetBy(dx: 1.2, dy: 1.2)),
-                    with: .color(Color(red: 1.0, green: 0.32, blue: 0.05).opacity(0.85)),
-                    lineWidth: 0.9
-                )
-            }
         }
     }
 
@@ -1066,72 +995,6 @@ struct NotchIdleAnimationView: View {
                     ctx.draw(text, at: CGPoint(x: CGFloat(c) * colWidth + 4.5, y: y))
                 }
             }
-        }
-    }
-
-    private func nyanCatTrailWing(t: Double, snapshot: IdleInteractionSnapshot, isRightWing: Bool) -> some View {
-        Canvas { ctx, size in
-            drawNyanRainbowAndStars(ctx: &ctx, size: size, t: t, includeCat: isRightWing)
-        }
-    }
-
-    private func nyanCatFullScene(t: Double, snapshot: IdleInteractionSnapshot) -> some View {
-        Canvas { ctx, size in
-            drawNyanRainbowAndStars(ctx: &ctx, size: size, t: t, includeCat: true)
-        }
-    }
-
-    private func drawNyanRainbowAndStars(ctx: inout GraphicsContext, size: CGSize, t: Double, includeCat: Bool) {
-        let rainbowColors: [Color] = [.red, .orange, .yellow, .green, .cyan, .purple]
-        let cy = size.height * 0.5
-        let w = size.width
-
-        for i in 0..<4 {
-            let sx = w - CGFloat((t * 14.0 + Double(i * 29)).truncatingRemainder(dividingBy: Double(max(12, w))))
-            let sy: CGFloat = (i % 2 == 0) ? 4.0 : (size.height - 4.0)
-            ctx.fill(Path(CGRect(x: sx, y: sy, width: 2.0, height: 2.0)), with: .color(.white.opacity(0.55)))
-        }
-
-        let endRainbowX = includeCat ? max(12, w - 20) : w
-        let segW: CGFloat = 6.0
-        let waveSegments = max(2, Int(endRainbowX / segW))
-        let stripeH: CGFloat = 1.9
-
-        for s in 0..<waveSegments {
-            let x = CGFloat(s) * segW
-            let waveOffset = CGFloat(sin(t * 4.2 + Double(s) * 0.7) * 1.6)
-            for (cIdx, color) in rainbowColors.enumerated() {
-                let y = cy - 5.7 + CGFloat(cIdx) * stripeH + waveOffset
-                let rect = CGRect(x: x, y: y, width: segW + 0.5, height: stripeH)
-                ctx.fill(Path(rect), with: .color(color.opacity(0.92)))
-            }
-        }
-
-        if includeCat {
-            let catX = max(16, w - 15)
-            let bob = CGFloat(sin(t * 4.8) * 1.2)
-
-            let tartRect = CGRect(x: catX - 11, y: cy - 6.0 + bob, width: 13.5, height: 11.5)
-            ctx.fill(Path(roundedRect: tartRect, cornerRadius: 2.2), with: .color(Color(red: 0.96, green: 0.78, blue: 0.52)))
-            let frostingRect = tartRect.insetBy(dx: 1.2, dy: 1.2)
-            ctx.fill(Path(roundedRect: frostingRect, cornerRadius: 1.8), with: .color(Color(red: 1.0, green: 0.55, blue: 0.82)))
-
-            let headRect = CGRect(x: catX - 1.0, y: cy - 4.2 + bob, width: 8.5, height: 7.5)
-            ctx.fill(Path(roundedRect: headRect, cornerRadius: 2.0), with: .color(.gray))
-            var lEar = Path()
-            lEar.move(to: CGPoint(x: catX, y: cy - 4.0 + bob))
-            lEar.addLine(to: CGPoint(x: catX + 1.2, y: cy - 7.0 + bob))
-            lEar.addLine(to: CGPoint(x: catX + 3.0, y: cy - 4.0 + bob))
-            ctx.fill(lEar, with: .color(.gray))
-
-            var rEar = Path()
-            rEar.move(to: CGPoint(x: catX + 4.2, y: cy - 4.0 + bob))
-            rEar.addLine(to: CGPoint(x: catX + 6.0, y: cy - 7.0 + bob))
-            rEar.addLine(to: CGPoint(x: catX + 7.2, y: cy - 4.0 + bob))
-            ctx.fill(rEar, with: .color(.gray))
-
-            ctx.fill(Path(CGRect(x: catX + 1.8, y: cy - 1.8 + bob, width: 1.4, height: 1.4)), with: .color(.black))
-            ctx.fill(Path(CGRect(x: catX + 4.8, y: cy - 1.8 + bob, width: 1.4, height: 1.4)), with: .color(.black))
         }
     }
 

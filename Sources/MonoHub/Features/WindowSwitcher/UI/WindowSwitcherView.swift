@@ -19,11 +19,23 @@ struct WindowSwitcherView: View {
     @State private var isConfirmingReset = false
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                overviewBanner
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: localized("Window Switcher"),
+                subtitle: localized("High-speed window switcher with live thumbnails, Vim navigation, and fuzzy search."),
+                systemImage: "macwindow.on.rectangle",
+                tint: .purple
+            ) {
+                StatusBadge(
+                    prefs.shortcut.shortName,
+                    icon: "command.square.fill",
+                    color: .purple
+                )
+            }
 
-                permissionsCard
+            ScrollView {
+                VStack(spacing: 10) {
+                    permissionsCard
 
                 HubAccordionSection(
                     title: localized("Activation"),
@@ -75,7 +87,8 @@ struct WindowSwitcherView: View {
 
                 resetFooter
             }
-            .padding(20)
+                .padding(20)
+            }
         }
         .confirmationDialog(localized("Restore switcher settings?"), isPresented: $isConfirmingReset) {
             Button(localized("Restore Defaults"), role: .destructive) {
@@ -103,10 +116,6 @@ struct WindowSwitcherView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             permissions.refresh(force: true)
         }
-    }
-
-    private var overviewBanner: some View {
-        AccordionOverviewBanner(title: localized("Window Switcher"), systemImage: "macwindow.on.rectangle", tint: .purple)
     }
 
     private var permissionsCard: some View {

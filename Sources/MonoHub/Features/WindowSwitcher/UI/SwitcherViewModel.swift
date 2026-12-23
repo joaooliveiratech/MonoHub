@@ -55,9 +55,11 @@ final class SwitcherViewModel {
     var selectedIndex: Int = 0
     var availableSpace = CGSize(width: 1400, height: 900)
     var isAppOnlyMode: Bool = false
+    var activeWindowID: CGWindowID?
+    var targetAppPID: pid_t?
+    var targetAppName: String?
     var pendingConfirmation: PendingConfirmation?
 
-    @ObservationIgnored var targetAppPID: pid_t?
     @ObservationIgnored var onPresentationChange: (@MainActor () -> Void)?
 
     var isSearchMode: Bool = false {
@@ -168,26 +170,54 @@ final class SwitcherViewModel {
         isPreviewOpen = false
     }
 
-    func refreshWindows(appOnly: Bool = false, targetPID: pid_t? = nil, screens: ScreenSnapshot) {
+    func refreshWindows(
+        appOnly: Bool = false,
+        forward: Bool = true,
+        targetPID: pid_t? = nil,
+        targetAppName: String? = nil,
+        screens: ScreenSnapshot
+    ) {
         extendedFetchTask?.cancel()
         resetTransientState()
         isAppOnlyMode = appOnly
         targetAppPID = targetPID
+        self.targetAppName = targetAppName
 
         let preferences = SwitcherPreferencesManager.shared
         let includeMinimized = preferences.showMinimizedWindows
         let showTabs = preferences.showAppTabs
         let currentSpaceOnly = preferences.currentSpaceOnly
+        let willFetchExtended = includeMinimized || showTabs || !currentSpaceOnly
 
-        var base = SwitcherWindowManager.shared.fetchOnScreenWindows(screens: screens)
+        let onScreen = SwitcherWindowManager.shared.fetchOnScreenWindows(
+            screens: screens,
+            purgeStaleThumbnails: !willFetchExtended
+        )
+
+        // Identify the true active window from live front-to-back CGWindowList z-order.
+        let resolvedActive: WindowInfo? = if let targetPID {
+            onScreen.first(where: { $0.pid == targetPID })
+        } else {
+            onScreen.first
+        }
+        activeWindowID = resolvedActive?.id
+
+        // Synchronize the active window into MRU history before sorting so mouse/Spotlight
+        // switches are always reflected at position 0.
+        if let resolvedActive {
+            WindowActivationHistory.shared.record(window: resolvedActive)
+        } else if let targetPID {
+            WindowActivationHistory.shared.record(pid: targetPID)
+        }
+
+        var base = onScreen
         if appOnly, let targetPID {
             base = base.filter { $0.pid == targetPID }
         }
-        apply(windows: ordered(base), preferredID: nil)
+        apply(windows: ordered(base), preferredID: nil, forward: forward)
 
-        guard includeMinimized || showTabs || !currentSpaceOnly else { return }
+        guard willFetchExtended else { return }
 
-        let preferredID = selectedWindow?.id
         extendedFetchTask = Task { [weak self] in
             var extended = await SwitcherWindowManager.shared.fetchExtendedWindows(
                 base: base,
@@ -201,8 +231,39 @@ final class SwitcherViewModel {
             }
             guard !Task.isCancelled, let self else { return }
             guard Set(extended.map(\.id)) != Set(base.map(\.id)) else { return }
-            self.apply(windows: self.ordered(extended), preferredID: preferredID)
+            // Read the user's *current* selection so rapid cycling before extended fetch
+            // finishes is never snapped back to the initial window.
+            let currentSelectionID = self.selectedWindow?.id
+            self.apply(windows: self.ordered(extended), preferredID: currentSelectionID, forward: forward)
         }
+    }
+
+    static func initialSelectionIndex(
+        in windows: [WindowInfo],
+        activeWindowID: CGWindowID?,
+        activePID: pid_t?,
+        forward: Bool
+    ) -> Int {
+        let count = windows.count
+        guard count > 1 else { return 0 }
+
+        let activeIndex: Int? = if let activeWindowID,
+            let exact = windows.firstIndex(where: { $0.id == activeWindowID }) {
+            exact
+        } else if activeWindowID == nil,
+            let activePID,
+            let byPID = windows.firstIndex(where: { $0.pid == activePID && !$0.isMinimized }) {
+            byPID
+        } else {
+            nil
+        }
+
+        if let activeIndex {
+            return forward ? (activeIndex + 1) % count : (activeIndex - 1 + count) % count
+        }
+        // Active window is not in the list (e.g. Desktop/Finder or filtered space):
+        // do not skip index 0 on forward open.
+        return forward ? 0 : count - 1
     }
 
     private func ordered(_ windows: [WindowInfo]) -> [WindowInfo] {
@@ -210,13 +271,18 @@ final class SwitcherViewModel {
         return WindowActivationHistory.shared.ordered(windows)
     }
 
-    private func apply(windows newWindows: [WindowInfo], preferredID: CGWindowID?) {
+    private func apply(windows newWindows: [WindowInfo], preferredID: CGWindowID?, forward: Bool = true) {
         windows = newWindows
 
         if let preferredID, let index = filteredWindows.firstIndex(where: { $0.id == preferredID }) {
             selectedIndex = index
         } else {
-            selectedIndex = filteredWindows.count > 1 ? 1 : 0
+            selectedIndex = Self.initialSelectionIndex(
+                in: filteredWindows,
+                activeWindowID: activeWindowID,
+                activePID: targetAppPID,
+                forward: forward
+            )
         }
 
         startThumbnailCapture()
@@ -227,6 +293,7 @@ final class SwitcherViewModel {
         thumbnailTask = captureThumbnails(
             for: windows,
             priorityID: selectedWindow?.id,
+            activeWindowID: activeWindowID,
             pointSize: layout.thumbnail
         )
     }
@@ -234,10 +301,20 @@ final class SwitcherViewModel {
     private func startPreviewCapture() {
         previewTask?.cancel()
         guard let window = selectedWindow else { return }
-        previewTask = captureThumbnails(for: [window], priorityID: window.id, pointSize: SwitcherMetrics.previewImageSize)
+        previewTask = captureThumbnails(
+            for: [window],
+            priorityID: window.id,
+            activeWindowID: window.id,
+            pointSize: SwitcherMetrics.previewImageSize
+        )
     }
 
-    private func captureThumbnails(for targets: [WindowInfo], priorityID: CGWindowID?, pointSize: CGSize) -> Task<Void, Never>? {
+    private func captureThumbnails(
+        for targets: [WindowInfo],
+        priorityID: CGWindowID?,
+        activeWindowID: CGWindowID?,
+        pointSize: CGSize
+    ) -> Task<Void, Never>? {
         guard SwitcherPermissionsManager.shared.hasScreenRecording, !targets.isEmpty else { return nil }
         let scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
         let maxPixelSize = CGSize(width: pointSize.width * scale, height: pointSize.height * scale)
@@ -245,6 +322,7 @@ final class SwitcherViewModel {
             await SwitcherWindowManager.shared.captureThumbnails(
                 for: targets,
                 priorityID: priorityID,
+                activeWindowID: activeWindowID,
                 maxPixelSize: maxPixelSize
             ) { id, image in
                 self?.update(thumbnail: image, for: id)
@@ -261,7 +339,9 @@ final class SwitcherViewModel {
     func releaseContent() {
         cancelPendingWork()
         resetTransientState()
+        activeWindowID = nil
         targetAppPID = nil
+        targetAppName = nil
         if !windows.isEmpty { windows = [] }
         slots.removeAll()
     }
@@ -341,6 +421,23 @@ final class SwitcherViewModel {
     func removeWindow(id: CGWindowID) {
         mutateWindows {
             windows.removeAll { $0.id == id }
+        }
+    }
+
+    func toggleMinimizedState(id: CGWindowID) {
+        guard let index = windows.firstIndex(where: { $0.id == id }) else { return }
+        let current = windows[index]
+        let updated = WindowInfo(
+            id: current.id,
+            pid: current.pid,
+            appName: current.appName,
+            title: current.title,
+            bounds: current.bounds,
+            isMinimized: !current.isMinimized,
+            displayIndex: current.displayIndex
+        )
+        mutateWindows {
+            windows[index] = updated
         }
     }
 

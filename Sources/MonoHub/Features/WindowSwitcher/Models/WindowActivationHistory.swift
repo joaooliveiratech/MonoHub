@@ -6,16 +6,19 @@ final class WindowActivationHistory {
 
     private static let limit = 256
 
-    private var windowOrder: [CGWindowID] = []
-    private var appOrder: [pid_t] = []
+    private var clock: UInt64 = 0
+    private var windowTicks: [CGWindowID: UInt64] = [:]
+    private var appTicks: [pid_t: UInt64] = [:]
 
     private var activationObserver: (any NSObjectProtocol)?
+    private var terminationObserver: (any NSObjectProtocol)?
 
     private init() {}
 
     func startObserving() {
         guard activationObserver == nil else { return }
-        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        let center = NSWorkspace.shared.notificationCenter
+        activationObserver = center.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
@@ -23,67 +26,119 @@ final class WindowActivationHistory {
             let key = NSWorkspace.applicationUserInfoKey
             guard let app = notification.userInfo?[key] as? NSRunningApplication else { return }
             let pid = app.processIdentifier
+            let frontWindowID = SwitcherWindowManager.frontmostWindowID(for: pid)
             MainActor.assumeIsolated {
-                WindowActivationHistory.shared.record(pid: pid)
+                if let frontWindowID {
+                    WindowActivationHistory.shared.record(windowID: frontWindowID, pid: pid)
+                } else {
+                    WindowActivationHistory.shared.record(pid: pid)
+                }
+            }
+        }
+        terminationObserver = center.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            let key = NSWorkspace.applicationUserInfoKey
+            guard let app = notification.userInfo?[key] as? NSRunningApplication else { return }
+            let pid = app.processIdentifier
+            MainActor.assumeIsolated {
+                WindowActivationHistory.shared.forget(pid: pid)
             }
         }
     }
 
     func stopObserving() {
-        if let activationObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
-        }
+        let center = NSWorkspace.shared.notificationCenter
+        if let activationObserver { center.removeObserver(activationObserver) }
+        if let terminationObserver { center.removeObserver(terminationObserver) }
         activationObserver = nil
-        windowOrder.removeAll()
-        appOrder.removeAll()
+        terminationObserver = nil
+        clock = 0
+        windowTicks.removeAll()
+        appTicks.removeAll()
+    }
+
+    private func nextTick() -> UInt64 {
+        clock &+= 1
+        return clock
     }
 
     func record(window: WindowInfo) {
-        windowOrder.removeAll { $0 == window.id }
-        windowOrder.insert(window.id, at: 0)
-        if windowOrder.count > Self.limit { windowOrder.removeLast(windowOrder.count - Self.limit) }
-        record(pid: window.pid)
+        record(windowID: window.id, pid: window.pid)
+    }
+
+    func record(windowID: CGWindowID, pid: pid_t) {
+        let tick = nextTick()
+        windowTicks[windowID] = tick
+        appTicks[pid] = tick
+        trimIfNeeded()
     }
 
     func record(pid: pid_t) {
-        appOrder.removeAll { $0 == pid }
-        appOrder.insert(pid, at: 0)
-        if appOrder.count > Self.limit { appOrder.removeLast(appOrder.count - Self.limit) }
+        let tick = nextTick()
+        appTicks[pid] = tick
+        trimIfNeeded()
     }
 
     func forget(windowID: CGWindowID) {
-        windowOrder.removeAll { $0 == windowID }
+        windowTicks.removeValue(forKey: windowID)
     }
 
     func forget(pid: pid_t) {
-        appOrder.removeAll { $0 == pid }
+        appTicks.removeValue(forKey: pid)
+    }
+
+    func prune(keeping liveWindowIDs: Set<CGWindowID>, livePIDs: Set<pid_t>) {
+        guard windowTicks.count > Self.limit / 2 || appTicks.count > Self.limit / 2 else { return }
+        windowTicks = windowTicks.filter { liveWindowIDs.contains($0.key) }
+        appTicks = appTicks.filter { livePIDs.contains($0.key) }
+    }
+
+    private func trimIfNeeded() {
+        if windowTicks.count > Self.limit {
+            let sorted = windowTicks.sorted { $0.value > $1.value }.prefix(Self.limit)
+            windowTicks = Dictionary(uniqueKeysWithValues: sorted.map { ($0.key, $0.value) })
+        }
+        if appTicks.count > Self.limit {
+            let sorted = appTicks.sorted { $0.value > $1.value }.prefix(Self.limit)
+            appTicks = Dictionary(uniqueKeysWithValues: sorted.map { ($0.key, $0.value) })
+        }
     }
 
     func ordered(_ windows: [WindowInfo]) -> [WindowInfo] {
-        guard windows.count > 1, !windowOrder.isEmpty || !appOrder.isEmpty else { return windows }
+        guard windows.count > 1, !windowTicks.isEmpty || !appTicks.isEmpty else { return windows }
 
-        var windowRank: [CGWindowID: Int] = [:]
-        windowRank.reserveCapacity(windowOrder.count)
-        for (rank, id) in windowOrder.enumerated() where windowRank[id] == nil {
-            windowRank[id] = rank
+        // The first window seen for each PID in CGWindowList order is that app's frontmost window.
+        // If the user activated an app externally without a specific window tick, its frontmost
+        // window inherits the app's activation tick while secondary windows keep their own ticks.
+        var frontmostOffsetByPID: [pid_t: Int] = [:]
+        frontmostOffsetByPID.reserveCapacity(windows.count)
+        for (offset, window) in windows.enumerated() where !window.isMinimized {
+            if frontmostOffsetByPID[window.pid] == nil {
+                frontmostOffsetByPID[window.pid] = offset
+            }
         }
 
-        var appRank: [pid_t: Int] = [:]
-        appRank.reserveCapacity(appOrder.count)
-        for (rank, pid) in appOrder.enumerated() where appRank[pid] == nil {
-            appRank[pid] = rank
+        func effectiveTick(for window: WindowInfo, offset: Int) -> UInt64 {
+            let wTick = windowTicks[window.id] ?? 0
+            let aTick = appTicks[window.pid] ?? 0
+            if frontmostOffsetByPID[window.pid] == offset {
+                return max(wTick, aTick)
+            }
+            return wTick
         }
 
-        let unseen = Int.max
         return windows.enumerated()
             .sorted { lhs, rhs in
-                let leftWindow = windowRank[lhs.element.id] ?? unseen
-                let rightWindow = windowRank[rhs.element.id] ?? unseen
-                if leftWindow != rightWindow { return leftWindow < rightWindow }
+                let leftTick = effectiveTick(for: lhs.element, offset: lhs.offset)
+                let rightTick = effectiveTick(for: rhs.element, offset: rhs.offset)
+                if leftTick != rightTick { return leftTick > rightTick }
 
-                let leftApp = appRank[lhs.element.pid] ?? unseen
-                let rightApp = appRank[rhs.element.pid] ?? unseen
-                if leftApp != rightApp { return leftApp < rightApp }
+                let leftAppTick = appTicks[lhs.element.pid] ?? 0
+                let rightAppTick = appTicks[rhs.element.pid] ?? 0
+                if leftAppTick != rightAppTick { return leftAppTick > rightAppTick }
 
                 return lhs.offset < rhs.offset
             }

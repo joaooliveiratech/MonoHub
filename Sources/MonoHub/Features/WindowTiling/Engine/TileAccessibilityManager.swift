@@ -51,9 +51,9 @@ final class TileAccessibilityManager {
     func monitorUntilTrusted() async {
         refresh()
         while !isTrusted, !Task.isCancelled {
-            try? await Task.sleep(for: Self.pollInterval, tolerance: .milliseconds(500))
+            try? await Task.sleep(for: Self.pollInterval, tolerance: .seconds(1))
             guard !Task.isCancelled else { return }
-            if NotchWindowController.shared.isDisplayAsleep { continue }
+            if NotchWindowController.shared.isDisplayAsleep || TilingFeature.isSuspendedForPower { continue }
             refresh()
         }
     }

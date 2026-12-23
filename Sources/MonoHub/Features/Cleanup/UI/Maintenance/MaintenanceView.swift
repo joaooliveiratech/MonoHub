@@ -5,6 +5,7 @@ struct MaintenanceView: View {
     @State private var isRunningAll = false
     @State private var showsRunAllConfirmation = false
     @State private var filterText = ""
+    @State private var expandedCategories: Set<String> = []
 
     private var categoryOrder: [String] {
         [localized("Network"), localized("Memory"), localized("Storage"), localized("Interface"), localized("System")]
@@ -31,34 +32,93 @@ struct MaintenanceView: View {
         isRunningAll || tasks.contains { $0.status == .running }
     }
 
+    private func categoryIcon(for category: String) -> String {
+        if category == localized("Network") { return "network" }
+        if category == localized("Memory") { return "memorychip" }
+        if category == localized("Storage") { return "internaldrive" }
+        if category == localized("Interface") { return "macwindow" }
+        return "wrench.and.screwdriver.fill"
+    }
+
+    private func categoryTint(for category: String) -> Color {
+        if category == localized("Network") { return .blue }
+        if category == localized("Memory") { return .purple }
+        if category == localized("Storage") { return .orange }
+        if category == localized("Interface") { return .teal }
+        return .indigo
+    }
+
     var body: some View {
-        Form {
-            ForEach(categories, id: \.self) { category in
-                Section {
-                    ForEach(visibleTasks.filter { $0.category == category }) { task in
-                        MaintenanceTaskRow(task: task, isDisabled: isAnyTaskRunning) {
-                            Task { await run(taskID: task.id) }
-                        }
-                    }
-                } header: {
-                    Text(category)
-                } footer: {
-                    if category == categories.last {
-                        Text(localized("Tasks with a lock ask for the macOS administrator password. No routine deletes documents."))
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: localized("System Maintenance"),
+                subtitle: localized("Safe macOS maintenance routines for network, memory, storage, and interface caches."),
+                systemImage: "wrench.and.screwdriver.fill",
+                tint: .indigo
+            ) {
                 Button {
                     showsRunAllConfirmation = true
                 } label: {
                     Label(localized("Run All"), systemImage: "play.fill")
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
                 .disabled(isAnyTaskRunning)
                 .help(localized("Run all routines in sequence"))
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(categories, id: \.self) { category in
+                        let categoryTasks = visibleTasks.filter { $0.category == category }
+                        let isExpandedBinding = Binding<Bool>(
+                            get: { expandedCategories.contains(category) || !filterText.trimmingCharacters(in: .whitespaces).isEmpty },
+                            set: { expanded in
+                                if expanded {
+                                    expandedCategories.insert(category)
+                                } else {
+                                    expandedCategories.remove(category)
+                                }
+                            }
+                        )
+
+                        HubAccordionSection(
+                            title: category,
+                            subtitle: localized("%d maintenance routines available", categoryTasks.count),
+                            badgeText: "\(categoryTasks.count)",
+                            badgeColor: categoryTint(for: category),
+                            systemImage: categoryIcon(for: category),
+                            tint: categoryTint(for: category),
+                            isExpanded: isExpandedBinding
+                        ) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(Array(categoryTasks.enumerated()), id: \.element.id) { index, task in
+                                    if index > 0 {
+                                        Divider()
+                                    }
+                                    MaintenanceTaskRow(task: task, isDisabled: isAnyTaskRunning) {
+                                        Task { await run(taskID: task.id) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(localized("Tasks with a lock ask for the macOS administrator password. No routine deletes documents."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 4)
+                }
+                .padding(HubMetrics.pagePadding)
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                let allExpanded = !categories.isEmpty && Set(categories).isSubset(of: expandedCategories)
+                AccordionExpandToolbarButton(allExpanded: allExpanded) {
+                    expandedCategories = allExpanded ? [] : Set(categories)
+                }
             }
         }
         .searchable(text: $filterText, placement: .toolbar, prompt: localized("Filter options…"))

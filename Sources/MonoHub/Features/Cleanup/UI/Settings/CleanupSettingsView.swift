@@ -155,6 +155,11 @@ struct CleanupSettingsView: View {
             }
             .padding(20)
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                AccordionExpandToolbarButton(expandedSections: $expandedSections)
+            }
+        }
     }
 }
 

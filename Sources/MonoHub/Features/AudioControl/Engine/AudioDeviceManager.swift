@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import CoreAudio
 import AVFoundation
@@ -125,6 +126,29 @@ final class AudioDeviceManager {
         preferredMicrophoneMode == .voiceIsolation
     }
 
+    var currentMicrophoneModeTitle: String {
+        switch preferredMicrophoneMode {
+        case .standard:
+            return localized("Standard")
+        case .voiceIsolation:
+            return localized("Voice Isolation")
+        case .wideSpectrum:
+            return localized("Wide Spectrum")
+        @unknown default:
+            return localized("Standard")
+        }
+    }
+
+    func isCurrentOutput(_ device: AudioDeviceInfo) -> Bool {
+        guard let current = currentOutputDevice else { return false }
+        return device.id == current.id || device.uid == current.uid
+    }
+
+    func isCurrentInput(_ device: AudioDeviceInfo) -> Bool {
+        guard let current = currentInputDevice else { return false }
+        return device.id == current.id || device.uid == current.uid
+    }
+
     func isPreferredOutput(_ device: AudioDeviceInfo) -> Bool {
         Self.device(device, matchesUID: preferredOutputUID, name: preferredOutputName)
     }
@@ -152,7 +176,6 @@ final class AudioDeviceManager {
     @ObservationIgnored private var smoothingLevel: Float = 0.0
 
     @ObservationIgnored private var knownOutputDeviceUIDs: Set<String> = []
-    @ObservationIgnored private var knownInputDeviceUIDs: Set<String> = []
     @ObservationIgnored private var previousActiveOutputUID: String?
     @ObservationIgnored private var hasCompletedInitialDeviceScan = false
     @ObservationIgnored private var targetOutputUID: String?
@@ -253,11 +276,6 @@ final class AudioDeviceManager {
             halDefaultOutputID: defOutID,
             halDefaultInputID: defInID
         )
-    }
-
-    func handleHALPropertyChanged() {
-        guard isMonitoring else { return }
-        refreshDevices()
     }
 
     func handleHALPropertyChanged(objectID: AudioObjectID, selectors: [AudioObjectPropertySelector]) {
@@ -539,9 +557,10 @@ final class AudioDeviceManager {
         lastNotifiedOutputUID = device.uid
         lastNotifiedOutputID = device.id
         if !AppInfo.isRunningTests {
-            AudioVolumeManager.shared.handleOutputDeviceChanged(to: device.id)
+            AudioVolumeManager.shared.handleOutputDeviceChanged(to: device.id, uid: device.uid)
         }
         AudioProcessVolumeManager.shared.handleOutputDeviceChanged(to: device.uid)
+        AudioEqualizerEngine.shared.handleOutputDeviceChanged(to: device.uid)
     }
 
     private func processDeviceRefresh(
@@ -560,7 +579,6 @@ final class AudioDeviceManager {
 
         updateDeviceLists(outputs: outputs, inputs: inputs)
         knownOutputDeviceUIDs = Set(outputs.map(\.uid))
-        knownInputDeviceUIDs = Set(inputs.map(\.uid))
         hasCompletedInitialDeviceScan = true
 
         let newlyConnectedOutputs = isInitialScan ? [] : outputs.filter { !previousOutputUIDs.contains($0.uid) }
@@ -916,7 +934,6 @@ final class AudioDeviceManager {
         self.availableInputDevices = availableInputs
         self.availableOutputDevices = availableOutputs
         self.knownOutputDeviceUIDs = Set(availableOutputs.map(\.uid))
-        self.knownInputDeviceUIDs = Set(availableInputs.map(\.uid))
         self.hasCompletedInitialDeviceScan = true
         self.clearOutputGuard()
         self.userSelectedBluetoothInputUID = nil
@@ -939,7 +956,6 @@ final class AudioDeviceManager {
 
     func resetTestRoutingState() {
         knownOutputDeviceUIDs = []
-        knownInputDeviceUIDs = []
         previousActiveOutputUID = nil
         lastNotifiedOutputUID = nil
         lastNotifiedOutputID = AudioObjectID(kAudioObjectUnknown)
@@ -1004,19 +1020,17 @@ final class AudioDeviceManager {
 
         Self.setInputVolume(clamped, on: devID)
         if clamped > 0 && isInputMuted {
-            setInputMuted(false)
+            setInputMuted(false, showHUD: false)
         } else if clamped == 0 && !isInputMuted {
-            isInputMuted = true
-            micLevel = 0.0
-            meterEngine.resetLevel()
+            setInputMuted(true, showHUD: false)
         }
     }
 
     func toggleInputMute() {
-        setInputMuted(!isInputMuted)
+        setInputMuted(!isInputMuted, showHUD: true)
     }
 
-    func setInputMuted(_ muted: Bool) {
+    func setInputMuted(_ muted: Bool, showHUD: Bool = true) {
         isSettingInputState = true
         lastLocalInputWriteAt = Date()
         defer { isSettingInputState = false }
@@ -1047,10 +1061,7 @@ final class AudioDeviceManager {
         var handled = false
         for element in [kAudioObjectPropertyElementMain, 1, 2] {
             var muteAddr = Self.inputMuteAddress(element: element)
-            var settable: DarwinBoolean = false
-            if AudioObjectHasProperty(devID, &muteAddr),
-               AudioObjectIsPropertySettable(devID, &muteAddr, &settable) == noErr,
-               settable.boolValue {
+            if Self.isPropertySettable(devID: devID, address: &muteAddr) {
                 var val: UInt32 = muted ? 1 : 0
                 let size = UInt32(MemoryLayout<UInt32>.size)
                 if AudioObjectSetPropertyData(devID, &muteAddr, 0, nil, size, &val) == noErr {
@@ -1088,7 +1099,9 @@ final class AudioDeviceManager {
             meterEngine.resetLevel()
         }
 
-        HUDManager.shared.showHUD(type: .micMute, value: muted ? 0.0 : inputVolume, isMuted: muted)
+        if showHUD {
+            HUDManager.shared.showHUD(type: .micMute, value: muted ? 0.0 : inputVolume, isMuted: muted)
+        }
     }
 
     private func readInputState() {
@@ -1143,7 +1156,8 @@ final class AudioDeviceManager {
     func showVoiceIsolationPicker() {
         NotchWindowController.shared.navigationGraceUntil = Date().addingTimeInterval(4.0)
         AVCaptureDevice.showSystemUserInterface(.microphoneModes)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
             self?.refreshMicrophoneMode()
         }
     }
@@ -1265,9 +1279,11 @@ final class AudioDeviceManager {
         )
     }
 
+    private static let virtualMainVolumeSelector: AudioObjectPropertySelector = 0x766D7663 // 'vmvc'
+
     private static var inputVirtualMainVolumeAddress: AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(
-            mSelector: AudioObjectPropertySelector(0x766D7663),
+            mSelector: virtualMainVolumeSelector,
             mScope: kAudioDevicePropertyScopeInput,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -1493,34 +1509,32 @@ final class AudioDeviceManager {
         return nil
     }
 
+    private static func isPropertySettable(devID: AudioObjectID, address: inout AudioObjectPropertyAddress) -> Bool {
+        guard AudioObjectHasProperty(devID, &address) else { return false }
+        var settable: DarwinBoolean = false
+        guard AudioObjectIsPropertySettable(devID, &address, &settable) == noErr else { return false }
+        return settable.boolValue
+    }
+
     private static func setInputVolume(_ volume: Float, on devID: AudioObjectID) {
         var vol = Float32(volume)
         let size = UInt32(MemoryLayout<Float32>.size)
 
         var virtualAddr = inputVirtualMainVolumeAddress
-        var virtualSettable: DarwinBoolean = false
-        if AudioObjectHasProperty(devID, &virtualAddr),
-           AudioObjectIsPropertySettable(devID, &virtualAddr, &virtualSettable) == noErr,
-           virtualSettable.boolValue,
+        if isPropertySettable(devID: devID, address: &virtualAddr),
            AudioObjectSetPropertyData(devID, &virtualAddr, 0, nil, size, &vol) == noErr {
             return
         }
 
         var mainAddr = inputVolumeAddress(element: kAudioObjectPropertyElementMain)
-        var mainSettable: DarwinBoolean = false
-        if AudioObjectHasProperty(devID, &mainAddr),
-           AudioObjectIsPropertySettable(devID, &mainAddr, &mainSettable) == noErr,
-           mainSettable.boolValue,
+        if isPropertySettable(devID: devID, address: &mainAddr),
            AudioObjectSetPropertyData(devID, &mainAddr, 0, nil, size, &vol) == noErr {
             return
         }
 
         for ch: UInt32 in [1, 2] {
             var chAddr = inputVolumeAddress(element: ch)
-            var chSettable: DarwinBoolean = false
-            if AudioObjectHasProperty(devID, &chAddr),
-               AudioObjectIsPropertySettable(devID, &chAddr, &chSettable) == noErr,
-               chSettable.boolValue {
+            if isPropertySettable(devID: devID, address: &chAddr) {
                 AudioObjectSetPropertyData(devID, &chAddr, 0, nil, size, &vol)
             }
         }
@@ -1528,23 +1542,18 @@ final class AudioDeviceManager {
 }
 
 nonisolated final class AudioMeterStorage: @unchecked Sendable {
-    private var storage: Float = 0.0
-    private var lock = os_unfair_lock()
+    private let packedLevel = Atomic<UInt32>(Float(0.0).bitPattern)
 
     func get() -> Float {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
-        return storage
+        Float(bitPattern: packedLevel.load(ordering: .relaxed))
     }
 
     func set(_ value: Float) {
-        os_unfair_lock_lock(&lock)
-        storage = value
-        os_unfair_lock_unlock(&lock)
+        packedLevel.store(value.bitPattern, ordering: .relaxed)
     }
 
     func reset() {
-        set(0.0)
+        packedLevel.store(Float(0.0).bitPattern, ordering: .relaxed)
     }
 }
 
@@ -1590,16 +1599,8 @@ nonisolated final class AudioLevelMeterEngine: @unchecked Sendable {
                 let frameLength = Int(buffer.frameLength)
                 guard frameLength > 0 else { return }
 
-                var sum: Float = 0
-                var count = 0
-                let strideStep = 4
-                for i in stride(from: 0, to: frameLength, by: strideStep) {
-                    let s = channelData[i]
-                    sum += s * s
-                    count += 1
-                }
-
-                let rms = sqrt(sum / max(1.0, Float(count)))
+                var rms: Float = 0
+                vDSP_rmsqv(channelData, 1, &rms, vDSP_Length(frameLength))
                 let db = 20 * log10(max(rms, 0.0001))
                 let normalized = max(0.0, min(1.0, (db + 45.0) / 40.0))
                 storage.set(normalized)

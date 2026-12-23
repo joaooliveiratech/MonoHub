@@ -66,53 +66,28 @@ actor CredentialStore {
             return .found(cachedClaude)
         }
 
-        var candidates: [ClaudeCredential] = []
-
         let fileCreds = claudeCredentialsFromFiles()
         if let validFileCred = fileCreds.first(where: { !$0.isExpired }) {
             remember(validFileCred)
             return .found(validFileCred)
         }
-        candidates.append(contentsOf: fileCreds)
 
         if let item = Keychain.read(service: Service.claudeSession),
-           let credential = parse(secret: item.secret, sourceLabel: "Claude Code Local") {
-            if !credential.isExpired {
-                cachedClaude = credential
-                cachedClaudeAt = Date()
-                return .found(credential)
-            }
-            candidates.append(credential)
+           let credential = parse(secret: item.secret, sourceLabel: "Claude Code Local"),
+           !credential.isExpired {
+            cachedClaude = credential
+            cachedClaudeAt = Date()
+            return .found(credential)
         }
 
         let shouldQueryCLI = forceReload
             || lastCLISecurityCheckAt.map { Date().timeIntervalSince($0) >= 300.0 } ?? true
         if shouldQueryCLI {
             lastCLISecurityCheckAt = Date()
-            if let cliCred = await claudeCredentialFromCLI() {
-                if !cliCred.isExpired {
-                    remember(cliCred)
-                    return .found(cliCred)
-                }
-                candidates.append(cliCred)
+            if let cliCred = await claudeCredentialFromCLI(), !cliCred.isExpired {
+                remember(cliCred)
+                return .found(cliCred)
             }
-        }
-
-        let expiredWithRefresh = candidates
-            .filter { ($0.refreshToken ?? "").isEmpty == false }
-            .sorted { ($0.expiresAtMilliseconds ?? 0) > ($1.expiresAtMilliseconds ?? 0) }
-
-        for candidate in expiredWithRefresh {
-            if let renewed = await refreshSessionIfNeeded(for: candidate) {
-                return .found(renewed)
-            }
-        }
-
-        let usable = candidates.filter { !$0.isExpired }
-        if let freshest = usable.max(by: { ($0.expiresAtMilliseconds ?? .max) < ($1.expiresAtMilliseconds ?? .max) }) {
-            cachedClaude = freshest
-            cachedClaudeAt = Date()
-            return .found(freshest)
         }
 
         return .missing
@@ -137,64 +112,11 @@ actor CredentialStore {
         return nil
     }
 
+    /// Strictly read-only: reloads credentials from live local sources if Claude Code
+    /// has already refreshed its own session. Never refreshes OAuth tokens owned by
+    /// other tools and never writes to Claude Code's Keychain or credential files.
     func refreshSessionIfNeeded(for credential: ClaudeCredential) async -> ClaudeCredential? {
-        if let live = await reloadClaudeFromLiveSources(excludingToken: credential.accessToken) {
-            return live
-        }
-        guard let refreshToken = credential.refreshToken, !refreshToken.isEmpty,
-              let rawJSON = credential.rawJSON else { return nil }
-        return await renewToken(refreshToken: refreshToken, rawJSON: rawJSON, sourceLabel: credential.sourceLabel)
-    }
-
-    private func renewToken(refreshToken: String, rawJSON: String, sourceLabel: String) async -> ClaudeCredential? {
-        let tokenURL = URL(string: "https://platform.claude.com/v1/oauth/token")!
-        var request = URLRequest(url: tokenURL, timeoutInterval: 8.0)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-        request.setValue("claude-cli/1.0", forHTTPHeaderField: "User-Agent")
-
-        let body: [String: String] = [
-            "grant_type": "refresh_token",
-            "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
-            "refresh_token": refreshToken
-        ]
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
-        request.httpBody = bodyData
-
-        guard let (data, response) = try? await HTTPClient.shared.send(request),
-              response.statusCode == 200,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let newAccess = json["access_token"] as? String else {
-            return nil
-        }
-
-        let newRefresh = json["refresh_token"] as? String ?? refreshToken
-        let expiresIn = (json["expires_in"] as? NSNumber)?.doubleValue ?? 28800.0
-        let newExpiresAt = Int64(Date().addingTimeInterval(expiresIn).timeIntervalSince1970 * 1000)
-
-        guard var root = (try? JSONSerialization.jsonObject(with: rawJSON.data(using: .utf8) ?? Data())) as? [String: Any] else {
-            return nil
-        }
-        var oauth = (root["claudeAiOauth"] as? [String: Any]) ?? [:]
-        oauth["accessToken"] = newAccess
-        oauth["refreshToken"] = newRefresh
-        oauth["expiresAt"] = newExpiresAt
-        root["claudeAiOauth"] = oauth
-
-        guard let updatedData = try? JSONSerialization.data(withJSONObject: root),
-              let updatedString = String(data: updatedData, encoding: .utf8) else {
-            return nil
-        }
-
-        _ = await writeClaudeCredentialToCLI(secret: updatedString)
-        writeClaudeCredentialToLocalFile(secret: updatedString)
-
-        if let renewed = parse(secret: updatedString, sourceLabel: sourceLabel) {
-            remember(renewed)
-            return renewed
-        }
-        return nil
+        await reloadClaudeFromLiveSources(excludingToken: credential.accessToken)
     }
 
     private static var securityEnvironment: [String: String] {
@@ -248,37 +170,6 @@ actor CredentialStore {
             return decoded
         }
         return raw
-    }
-
-    private func writeClaudeCredentialToCLI(secret: String) async -> Bool {
-        let executable = URL(fileURLWithPath: "/usr/bin/security")
-        guard CommandRunner.isTrustedExecutable(executable) else { return false }
-        do {
-            _ = try await CommandRunner.run(
-                executable: executable,
-                arguments: ["add-generic-password", "-U", "-s", Service.claudeCode, "-a", Self.account, "-w", secret],
-                workingDirectory: FileManager.default.temporaryDirectory,
-                environment: Self.securityEnvironment,
-                timeout: .seconds(4),
-                maximumOutputBytes: 1024
-            )
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    private func writeClaudeCredentialToLocalFile(secret: String) {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let claudeDir = home.appending(path: ".claude")
-        try? FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
-        let credentialsURL = claudeDir.appending(path: ".credentials.json")
-        guard let data = secret.data(using: .utf8) else { return }
-        try? data.write(to: credentialsURL, options: .atomic)
-        try? FileManager.default.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: credentialsURL.path(percentEncoded: false)
-        )
     }
 
     func invalidateClaudeCache() {
@@ -340,7 +231,8 @@ actor CredentialStore {
         let token = customClaudeToken()
         guard !token.isEmpty else { return nil }
 
-        let looksLikeOAuth = token.hasPrefix("sk-ant-oat") || token.hasPrefix("sk-ant-sso") || token.count > 60
+        let looksLikeOAuth = token.hasPrefix("sk-ant-oat") || token.hasPrefix("sk-ant-sso")
+            || (!token.hasPrefix("sk-ant-api") && token.count > 60)
         return ClaudeCredential(
             accessToken: token,
             refreshToken: nil,

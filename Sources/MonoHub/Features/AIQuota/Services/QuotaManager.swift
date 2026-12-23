@@ -31,9 +31,13 @@ final class QuotaManager {
     @ObservationIgnored
     private var distributedObservers: [any NSObjectProtocol] = []
     @ObservationIgnored
+    private var powerStateObserver: (any NSObjectProtocol)?
+    @ObservationIgnored
     private var isScreenAsleep = false
     @ObservationIgnored
     private var isSessionLocked = false
+    @ObservationIgnored
+    private var isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
     @ObservationIgnored
     private var isRunning = false
 
@@ -80,9 +84,16 @@ final class QuotaManager {
             distributed.removeObserver(observer)
         }
         distributedObservers.removeAll()
+        if let powerStateObserver {
+            NotificationCenter.default.removeObserver(powerStateObserver)
+            self.powerStateObserver = nil
+        }
         isScreenAsleep = false
         isSessionLocked = false
-        Task { await FileWatcher.shared.stop() }
+        Task {
+            await FileWatcher.shared.stop()
+            await AntigravityUsageService.shared.cancelInFlight()
+        }
     }
 
     private func startFileWatcher() {
@@ -101,7 +112,8 @@ final class QuotaManager {
 
     func usageText(for provider: ProviderType) -> String {
         let status = status(for: provider)
-        if let value = status.headlineValue { return value }
+        let preferredWindow = QuotaPreferencesManager.shared.preferredWindowID(for: provider)
+        if let value = status.headlineValue(preferredWindowID: preferredWindow) { return value }
         return status.state.isError ? "!" : "--"
     }
 
@@ -111,7 +123,8 @@ final class QuotaManager {
         let staleProviders = QuotaPreferencesManager.shared.enabledProviders.filter { provider in
             guard !inFlightProviders.contains(provider) else { return false }
             guard let last = lastFetchByProvider[provider] else { return true }
-            return now.timeIntervalSince(last) >= Self.staleAfter
+            let threshold = provider == .claude ? 300.0 : Self.staleAfter
+            return now.timeIntervalSince(last) >= threshold
         }
         guard !staleProviders.isEmpty else { return }
         await refreshProviders(staleProviders, force: false)
@@ -149,10 +162,12 @@ final class QuotaManager {
             isRefreshing = !inFlightProviders.isEmpty
         }
 
-        let allowCLI = QuotaPreferencesManager.shared.antigravityCLIEnabled
+        let prefs = QuotaPreferencesManager.shared
+        let lowPowerPauseCLI = prefs.batterySaverEnabled && isLowPowerMode && !force
+        let allowCLI = prefs.antigravityCLIEnabled && !lowPowerPauseCLI
         let fetched = await withTaskGroup(of: (ProviderType, ProviderStatus).self) { group in
             for provider in providers {
-                group.addTask { (provider, await Self.fetch(provider, allowCLI: allowCLI, force: force)) }
+                group.addTask(priority: .utility) { (provider, await Self.fetch(provider, allowCLI: allowCLI, force: force)) }
             }
             var results: [(ProviderType, ProviderStatus)] = []
             results.reserveCapacity(providers.count)
@@ -218,7 +233,8 @@ final class QuotaManager {
             let current = window.effectiveUsedPercent
             if let previous = previousPeakByWindow[key], previous >= 65.0, current <= 15.0 {
                 LiveActivityCenter.shared.quotaDidReset(provider: resolved.provider.displayName, window: window.name)
-                if QuotaPreferencesManager.shared.notificationsEnabled {
+                let prefs = QuotaPreferencesManager.shared
+                if prefs.notificationsEnabled && prefs.notifyOnReset {
                     Task {
                         await NotificationService.shared.notifyReset(status: resolved, window: window)
                     }
@@ -234,6 +250,18 @@ final class QuotaManager {
         startRefreshLoop()
     }
 
+    func powerPolicyChanged() {
+        isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        guard isRunning else { return }
+        startRefreshLoop()
+    }
+
+    func enabledProvidersChanged() {
+        guard isRunning, !isScreenAsleep, !isSessionLocked else { return }
+        startFileWatcher()
+        scheduleNextResetBoundary()
+    }
+
     private func isDue(_ provider: ProviderType, now: Date) -> Bool {
         guard let last = lastFetchByProvider[provider] else { return true }
         return now.timeIntervalSince(last) >= Self.minimumSpacing(for: provider)
@@ -241,8 +269,10 @@ final class QuotaManager {
 
     private static func minimumSpacing(for provider: ProviderType) -> TimeInterval {
         switch provider {
-        case .claude, .antigravity, .codex: 12.0
-        default: 25.0
+        case .claude: 300.0
+        case .antigravity: 15.0
+        case .codex: 60.0
+        default: 30.0
         }
     }
 
@@ -250,7 +280,7 @@ final class QuotaManager {
         switch provider {
         case .claude: await ClaudeUsageService.shared.fetchUsage(force: force)
         case .antigravity: await AntigravityUsageService.shared.fetchUsage(allowCLI: allowCLI)
-        case .codex: await CodexUsageService.shared.fetchUsage()
+        case .codex: await CodexUsageService.shared.fetchUsage(force: force)
         case .copilot: await CopilotUsageService.shared.fetchUsage()
         case .cursor: await CursorUsageService.shared.fetchUsage()
         case .openrouter: await OpenRouterUsageService.shared.fetchUsage()
@@ -266,12 +296,13 @@ final class QuotaManager {
     }
 
     private func notifyIfNearLimit() {
-        guard FeatureManager.shared.isEnabled(.aiQuota),
-              QuotaPreferencesManager.shared.notificationsEnabled else { return }
-        let enabled = Set(QuotaPreferencesManager.shared.enabledProviders)
+        guard FeatureManager.shared.isEnabled(.aiQuota) else { return }
+        let prefs = QuotaPreferencesManager.shared
+        guard prefs.notificationsEnabled else { return }
+        let enabled = Set(prefs.enabledProviders)
         let snapshot = statuses.values.filter { enabled.contains($0.provider) }
-        let threshold = QuotaPreferencesManager.shared.warningThreshold
-        Task { await NotificationService.shared.notifyIfNeeded(statuses: snapshot, threshold: threshold) }
+        let policy = prefs.alertPolicy
+        Task { await NotificationService.shared.notifyIfNeeded(statuses: snapshot, policy: policy) }
     }
 
     private func persistSnapshots() {
@@ -304,8 +335,14 @@ final class QuotaManager {
 
     private func startRefreshLoop() {
         refreshLoop?.cancel()
-        let period = Duration.seconds(max(interval, 30.0))
-        refreshLoop = Task { [weak self] in
+        let effectiveSeconds: TimeInterval
+        if QuotaPreferencesManager.shared.batterySaverEnabled && isLowPowerMode {
+            effectiveSeconds = max(interval * 2.0, 300.0)
+        } else {
+            effectiveSeconds = max(interval, 30.0)
+        }
+        let period = Duration.seconds(effectiveSeconds)
+        refreshLoop = Task(priority: .utility) { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: period, tolerance: period / 10)
                 guard !Task.isCancelled else { return }
@@ -321,7 +358,10 @@ final class QuotaManager {
         wakeDebounce = nil
         resetBoundaryTask?.cancel()
         resetBoundaryTask = nil
-        Task { await FileWatcher.shared.stop() }
+        Task {
+            await FileWatcher.shared.stop()
+            await AntigravityUsageService.shared.cancelInFlight()
+        }
     }
 
     private func resumeIfAwakeAndUnlocked() {
@@ -379,16 +419,29 @@ final class QuotaManager {
             }
         })
 
+        powerStateObserver = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name.NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.powerPolicyChanged()
+            }
+        }
+
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
                 let name = (app?.localizedName ?? "").lowercased()
                 let bundle = (app?.bundleIdentifier ?? "").lowercased()
                 if name.contains("antigravity") || bundle.contains("antigravity") {
-                    Task { @MainActor [weak self] in
-                        try? await Task.sleep(for: .seconds(2.0))
-                        guard let self, !self.isScreenAsleep, !self.isSessionLocked else { return }
-                        await self.refresh(provider: .antigravity, force: true)
+                    MainActor.assumeIsolated {
+                        guard QuotaPreferencesManager.shared.isProviderEnabled(.antigravity) else { return }
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .seconds(2.0))
+                            guard let self, !self.isScreenAsleep, !self.isSessionLocked else { return }
+                            await self.refresh(provider: .antigravity, force: true)
+                        }
                     }
                 }
             })

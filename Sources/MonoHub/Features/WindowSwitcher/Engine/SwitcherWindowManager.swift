@@ -27,7 +27,7 @@ nonisolated protocol WindowManaging: Sendable {
     func cachedThumbnail(for windowID: CGWindowID) -> CGImage?
     func clearCache()
     func prewarm() async
-    func fetchOnScreenWindows(screens: ScreenSnapshot) -> [WindowInfo]
+    func fetchOnScreenWindows(screens: ScreenSnapshot, purgeStaleThumbnails: Bool) -> [WindowInfo]
     func fetchExtendedWindows(
         base: [WindowInfo],
         screens: ScreenSnapshot,
@@ -46,6 +46,7 @@ nonisolated protocol WindowManaging: Sendable {
     func captureThumbnails(
         for windows: [WindowInfo],
         priorityID: CGWindowID?,
+        activeWindowID: CGWindowID?,
         maxPixelSize: CGSize,
         onCapture: @escaping @Sendable @MainActor (CGWindowID, CGImage) -> Void
     ) async
@@ -56,10 +57,11 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
 
     private static let axMessagingTimeout: Float = 0.05
     private static let axActionTimeout: Float = 0.5
-    private static let thumbnailCacheLimit = 40
+    private static let thumbnailCacheLimit = 36
     private static let maxConcurrentCaptures = 4
-    private static let thumbnailFreshness = Duration.seconds(3)
-    private static let shareableContentLifetime = Duration.seconds(2)
+    private static let activeThumbnailFreshness = Duration.seconds(2)
+    private static let backgroundThumbnailFreshness = Duration.seconds(12)
+    private static let shareableContentLifetime = Duration.seconds(3)
     private static let browserNames = ["safari", "chrome", "arc", "firefox", "brave", "edge"]
 
     private struct Unchecked<Value>: @unchecked Sendable {
@@ -76,7 +78,14 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
 
     private struct ThumbnailStore {
         var entries: [CGWindowID: CachedThumbnail] = [:]
-        var insertionOrder: [CGWindowID] = []
+        var accessOrder: [CGWindowID] = []
+
+        mutating func touch(_ id: CGWindowID) {
+            if let idx = accessOrder.firstIndex(of: id) {
+                accessOrder.remove(at: idx)
+            }
+            accessOrder.append(id)
+        }
     }
 
     private struct ShareableCache {
@@ -94,17 +103,22 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
     private let appsCache = Mutex(AppLookup())
     private let shareable = Mutex(ShareableCache())
     private let lastTiled = Mutex<LastTiledState?>(nil)
+    private let focusGeneration = Mutex<UInt64>(0)
 
     private init() {}
 
     func cachedThumbnail(for windowID: CGWindowID) -> CGImage? {
-        thumbnails.withLock { $0.entries[windowID]?.image }
+        thumbnails.withLock { store in
+            guard let entry = store.entries[windowID] else { return nil }
+            store.touch(windowID)
+            return entry.image
+        }
     }
 
     func clearCache() {
         thumbnails.withLock {
             $0.entries.removeAll()
-            $0.insertionOrder.removeAll()
+            $0.accessOrder.removeAll()
         }
         appsCache.withLock { $0.purge() }
         shareable.withLock {
@@ -120,24 +134,30 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
     private func store(_ image: CGImage, for windowID: CGWindowID, bounds: CGRect) {
         thumbnails.withLock { store in
             let entry = CachedThumbnail(image: image, bounds: bounds, capturedAt: ContinuousClock.now)
-            if store.entries.updateValue(entry, forKey: windowID) == nil {
-                store.insertionOrder.append(windowID)
-            }
+            store.entries[windowID] = entry
+            store.touch(windowID)
             guard store.entries.count > Self.thumbnailCacheLimit else { return }
             let excess = store.entries.count - Self.thumbnailCacheLimit
-            for evicted in store.insertionOrder.prefix(excess) {
+            for evicted in store.accessOrder.prefix(excess) {
                 store.entries.removeValue(forKey: evicted)
             }
-            store.insertionOrder.removeFirst(excess)
+            store.accessOrder.removeFirst(excess)
         }
     }
 
-    private func isFresh(_ window: WindowInfo, minimumWidth: Int, now: ContinuousClock.Instant) -> Bool {
+    private func isFresh(
+        _ window: WindowInfo,
+        minimumWidth: Int,
+        freshness: Duration,
+        now: ContinuousClock.Instant
+    ) -> Bool {
         thumbnails.withLock { store in
             guard let entry = store.entries[window.id] else { return false }
-            return entry.bounds == window.bounds
+            let fresh = entry.bounds == window.bounds
                 && entry.image.width >= minimumWidth
-                && now - entry.capturedAt < Self.thumbnailFreshness
+                && now - entry.capturedAt < freshness
+            if fresh { store.touch(window.id) }
+            return fresh
         }
     }
 
@@ -145,20 +165,90 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
         thumbnails.withLock { store in
             guard store.entries.count > liveIDs.count else { return }
             store.entries = store.entries.filter { liveIDs.contains($0.key) }
-            store.insertionOrder.removeAll { !liveIDs.contains($0) }
+            store.accessOrder.removeAll { !liveIDs.contains($0) }
         }
     }
 
-    func fetchOnScreenWindows(screens: ScreenSnapshot) -> [WindowInfo] {
+    static func frontmostWindowID(for pid: pid_t) -> CGWindowID? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let raw = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        for info in raw {
+            guard let ownerPID = info[kCGWindowOwnerPID as String] as? NSNumber,
+                  pid_t(ownerPID.int32Value) == pid else { continue }
+            guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 else { continue }
+            guard (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0 >= 0.05 else { continue }
+            if info[kCGWindowIsOnscreen as String] as? Bool == false { continue }
+            guard let bounds = Self.bounds(info),
+                  bounds.width >= 60,
+                  bounds.height >= 60 else { continue }
+            if let id = Self.windowID(info) {
+                return id
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    static func isSwitchableOwnWindow(_ window: NSWindow, includeMinimized: Bool = true) -> Bool {
+        guard !(window is NSPanel) else { return false }
+        guard window.level == .normal else { return false }
+        guard window.styleMask.contains(.titled) else { return false }
+        guard !window.collectionBehavior.contains(.ignoresCycle) else { return false }
+        return window.isVisible || (includeMinimized && window.isMiniaturized)
+    }
+
+    @MainActor
+    static func ownSwitchableWindowIDs(includeMinimized: Bool = true) -> Set<CGWindowID> {
+        Set(NSApp.windows.compactMap { window -> CGWindowID? in
+            guard isSwitchableOwnWindow(window, includeMinimized: includeMinimized),
+                  window.windowNumber > 0,
+                  let id = CGWindowID(exactly: window.windowNumber) else { return nil }
+            return id
+        })
+    }
+
+    @MainActor
+    static func ownWindow(id: CGWindowID) -> NSWindow? {
+        let targetNumber = Int(id)
+        return NSApp.windows.first { $0.windowNumber > 0 && $0.windowNumber == targetNumber }
+    }
+
+    @MainActor
+    private static func ownMinimizedWindows(screens: ScreenSnapshot) -> [WindowInfo] {
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        return NSApp.windows.compactMap { window -> WindowInfo? in
+            guard isSwitchableOwnWindow(window, includeMinimized: true),
+                  window.isMiniaturized,
+                  window.windowNumber > 0,
+                  let id = CGWindowID(exactly: window.windowNumber) else { return nil }
+            let cgBounds = screens.coreGraphicsRect(fromAppKit: window.frame)
+            return WindowInfo(
+                id: id,
+                pid: currentPID,
+                appName: AppInfo.name,
+                title: window.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                bounds: cgBounds,
+                isMinimized: true,
+                displayIndex: screens.displayIndex(forCoreGraphics: cgBounds)
+            )
+        }
+    }
+
+    func fetchOnScreenWindows(screens: ScreenSnapshot, purgeStaleThumbnails: Bool = true) -> [WindowInfo] {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         let raw = (CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]) ?? []
+        let allowedOwnWindowIDs: Set<CGWindowID> = Thread.isMainThread
+            ? MainActor.assumeIsolated { Self.ownSwitchableWindowIDs(includeMinimized: false) }
+            : []
 
         var results: [WindowInfo] = []
         results.reserveCapacity(raw.count)
 
         appsCache.withLock { apps in
             for info in raw {
-                guard let candidate = Candidate(info, minimumSide: 60, apps: &apps) else { continue }
+                guard let candidate = Candidate(info, minimumSide: 60, allowedOwnWindowIDs: allowedOwnWindowIDs, apps: &apps) else { continue }
                 if info[kCGWindowIsOnscreen as String] as? Bool == false { continue }
                 if candidate.title.isEmpty, Self.requiresTitle(appName: candidate.appName) { continue }
 
@@ -166,7 +256,9 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
             }
         }
 
-        purgeThumbnails(keeping: Set(results.map(\.id)))
+        if purgeStaleThumbnails {
+            purgeThumbnails(keeping: Set(results.map(\.id)))
+        }
         return results
     }
 
@@ -180,8 +272,14 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
         var results = base
         var seenIDs = Set(base.map(\.id))
         let allWindows = (CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        let allowedOwnWindowIDs = await MainActor.run { Self.ownSwitchableWindowIDs(includeMinimized: includeMinimized) }
 
         if includeMinimized {
+            let ownMinimized = await MainActor.run { Self.ownMinimizedWindows(screens: screens) }
+            for minimized in ownMinimized where seenIDs.insert(minimized.id).inserted {
+                Self.insertGrouped(minimized, into: &results)
+            }
+
             var byWindowID: [CGWindowID: [String: Any]] = [:]
             var byPID: [pid_t: [[String: Any]]] = [:]
             byWindowID.reserveCapacity(allWindows.count)
@@ -246,7 +344,7 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
 
             appsCache.withLock { apps in
                 for info in allWindows {
-                    guard let candidate = Candidate(info, minimumSide: 120, apps: &apps) else { continue }
+                    guard let candidate = Candidate(info, minimumSide: 120, allowedOwnWindowIDs: allowedOwnWindowIDs, apps: &apps) else { continue }
                     if seenIDs.contains(candidate.id) { continue }
                     if candidate.title.isEmpty { continue }
                     if showTabs, currentSpaceOnly, !onScreenPIDs.contains(candidate.pid) { continue }
@@ -285,11 +383,16 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
     }
 
     private struct AppLookup: Sendable {
+        private static let maxEntries = 128
         let currentPID = ProcessInfo.processInfo.processIdentifier
         private var names: [pid_t: String?] = [:]
 
         mutating func name(for pid: pid_t) -> String? {
+            if pid == currentPID { return AppInfo.name }
             if let cached = names[pid] { return cached }
+            if names.count >= Self.maxEntries {
+                names.removeAll(keepingCapacity: true)
+            }
             let app = NSRunningApplication(processIdentifier: pid)
             let resolved = app?.activationPolicy == .regular ? (app?.localizedName ?? "App") : nil
             names[pid] = resolved
@@ -308,11 +411,13 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
         let title: String
         let bounds: CGRect
 
-        init?(_ info: [String: Any], minimumSide: CGFloat, apps: inout AppLookup) {
+        init?(_ info: [String: Any], minimumSide: CGFloat, allowedOwnWindowIDs: Set<CGWindowID>, apps: inout AppLookup) {
             guard let id = SwitcherWindowManager.windowID(info),
                   let ownerPID = info[kCGWindowOwnerPID as String] as? NSNumber else { return nil }
             let pid = pid_t(ownerPID.int32Value)
-            guard pid != apps.currentPID else { return nil }
+            if pid == apps.currentPID {
+                guard allowedOwnWindowIDs.contains(id) else { return nil }
+            }
             guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 else { return nil }
             guard (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0 >= 0.05 else { return nil }
             guard let bounds = SwitcherWindowManager.bounds(info),
@@ -532,14 +637,34 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
     }
 
     func focus(window: WindowInfo) {
+        let generation = focusGeneration.withLock { gen -> UInt64 in
+            gen &+= 1
+            return gen
+        }
+
         let pid = window.pid
-        if let app = NSRunningApplication(processIdentifier: pid) {
-            if app.isHidden { app.unhide() }
-            app.activate(options: [.activateAllWindows])
+        if pid == ProcessInfo.processInfo.processIdentifier {
+            Task { @MainActor in
+                guard let target = Self.ownWindow(id: window.id) else { return }
+                if target.isMiniaturized { target.deminiaturize(nil) }
+                if NSApp.isHidden { NSApp.unhide(nil) }
+                NSApp.activate(ignoringOtherApps: true)
+                target.makeKeyAndOrderFront(nil)
+                target.makeMain()
+            }
+            return
         }
 
         let application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, Self.axActionTimeout)
+
+        if let app = NSRunningApplication(processIdentifier: pid) {
+            if app.isHidden { app.unhide() }
+            // Activate without .activateAllWindows so other windows of the same app
+            // do not bury intermediate windows from other apps.
+            app.activate()
+        }
+
         AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
 
         if let axWindows = Self.axAttribute(kAXWindowsAttribute, of: application) as? [AXUIElement],
@@ -547,43 +672,83 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
             Self.raiseAndFocus(target, in: application)
         }
 
-        Task.detached(priority: .high) {
+        Task.detached(priority: .high) { [self] in
             try? await Task.sleep(for: .milliseconds(35))
+            guard focusGeneration.withLock({ $0 == generation }) else { return }
+
             let appElement = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(appElement, Self.axActionTimeout)
-            if let axWindows = Self.axAttribute(kAXWindowsAttribute, of: appElement) as? [AXUIElement],
+
+            let alreadyFocused: Bool = {
+                guard let focused = Self.axAttribute(kAXFocusedWindowAttribute, of: appElement),
+                      CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+                let element = unsafeDowncast(focused as AnyObject, to: AXUIElement.self)
+                return axWindowID(of: element) == window.id
+            }()
+
+            if !alreadyFocused,
+               let axWindows = Self.axAttribute(kAXWindowsAttribute, of: appElement) as? [AXUIElement],
                let target = Self.resolve(window, among: axWindows, allowGeometryFallback: true) {
                 Self.raiseAndFocus(target, in: appElement)
             }
+
             await MainActor.run {
+                guard self.focusGeneration.withLock({ $0 == generation }) else { return }
                 if let app = NSRunningApplication(processIdentifier: pid), !app.isActive {
-                    app.activate(options: [.activateAllWindows])
+                    app.activate()
                 }
             }
         }
     }
 
     func quitApplication(pid: pid_t) {
+        if pid == ProcessInfo.processInfo.processIdentifier {
+            Task { @MainActor in NSApp.terminate(nil) }
+            return
+        }
         NSRunningApplication(processIdentifier: pid)?.terminate()
     }
 
     func hideApplication(pid: pid_t) {
+        if pid == ProcessInfo.processInfo.processIdentifier {
+            Task { @MainActor in NSApp.hide(nil) }
+            return
+        }
         NSRunningApplication(processIdentifier: pid)?.hide()
     }
 
     func close(window: WindowInfo) {
+        if window.pid == ProcessInfo.processInfo.processIdentifier {
+            Task { @MainActor in
+                Self.ownWindow(id: window.id)?.performClose(nil)
+            }
+            return
+        }
         performOnTargetAXWindow(for: window, allowGeometryFallback: false) { target in
             Self.press(kAXCloseButtonAttribute, on: target)
         }
     }
 
     func toggleMinimize(window: WindowInfo) {
+        if window.pid == ProcessInfo.processInfo.processIdentifier {
+            Task { @MainActor in
+                guard let target = Self.ownWindow(id: window.id) else { return }
+                if target.isMiniaturized { target.deminiaturize(nil) } else { target.miniaturize(nil) }
+            }
+            return
+        }
         performOnTargetAXWindow(for: window, allowGeometryFallback: false) { target in
             Self.setMinimized(!Self.isMinimized(target), on: target)
         }
     }
 
     func toggleZoom(window: WindowInfo) {
+        if window.pid == ProcessInfo.processInfo.processIdentifier {
+            Task { @MainActor in
+                Self.ownWindow(id: window.id)?.zoom(nil)
+            }
+            return
+        }
         performOnTargetAXWindow(for: window, allowGeometryFallback: false) { target in
             Self.press(kAXZoomButtonAttribute, on: target)
         }
@@ -712,6 +877,7 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
     func captureThumbnails(
         for windows: [WindowInfo],
         priorityID: CGWindowID?,
+        activeWindowID: CGWindowID? = nil,
         maxPixelSize: CGSize,
         onCapture: @escaping @Sendable @MainActor (CGWindowID, CGImage) -> Void
     ) async {
@@ -721,7 +887,9 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
         var pending = windows.filter { window in
             guard !window.isMinimized else { return false }
             let required = Self.pixelSize(for: window.bounds, fitting: maxPixelSize)
-            return !isFresh(window, minimumWidth: required.width - 2, now: now)
+            let isHot = window.id == activeWindowID || window.id == priorityID
+            let freshness = isHot ? Self.activeThumbnailFreshness : Self.backgroundThumbnailFreshness
+            return !isFresh(window, minimumWidth: required.width - 2, freshness: freshness, now: now)
         }
         if let priorityID, let index = pending.firstIndex(where: { $0.id == priorityID }) {
             pending.insert(pending.remove(at: index), at: 0)
@@ -784,7 +952,7 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
         let configuration = SCStreamConfiguration()
         configuration.width = target.width
         configuration.height = target.height
-        configuration.captureResolution = .best
+        configuration.captureResolution = .automatic
         configuration.showsCursor = false
         configuration.scalesToFit = true
         configuration.ignoreShadowsSingleWindow = true
@@ -798,7 +966,7 @@ nonisolated final class SwitcherWindowManager: WindowManaging, Sendable {
             return nil
         }
 
-        let image = captured.width > target.width ? Self.downsample(captured, to: target) ?? captured : captured
+        let image = captured.width > target.width * 3 / 2 ? Self.downsample(captured, to: target) ?? captured : captured
         store(image, for: scWindow.windowID, bounds: window.bounds)
         return image
     }

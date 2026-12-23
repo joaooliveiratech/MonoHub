@@ -1,5 +1,221 @@
 import SwiftUI
 
+struct HubModuleHeader<Accessory: View, BottomBar: View>: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+    private let hasBottomBar: Bool
+    @ViewBuilder var accessory: () -> Accessory
+    @ViewBuilder var bottomBar: () -> BottomBar
+
+    init(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        tint: Color,
+        @ViewBuilder accessory: @escaping () -> Accessory,
+        @ViewBuilder bottomBar: @escaping () -> BottomBar
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.tint = tint
+        self.hasBottomBar = BottomBar.self != EmptyView.self
+        self.accessory = accessory
+        self.bottomBar = bottomBar
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                HubPageHeader(
+                    title: title,
+                    subtitle: subtitle,
+                    systemImage: systemImage,
+                    tint: tint
+                ) {
+                    accessory()
+                }
+                .padding(.horizontal, HubMetrics.pagePadding)
+                .padding(.top, 16)
+                .padding(.bottom, hasBottomBar ? 0 : 14)
+
+                if hasBottomBar {
+                    bottomBar()
+                        .padding(.horizontal, HubMetrics.pagePadding)
+                        .padding(.bottom, 12)
+                }
+            }
+            .background(.bar)
+
+            Divider()
+        }
+    }
+}
+
+extension HubModuleHeader where BottomBar == EmptyView {
+    init(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        tint: Color,
+        @ViewBuilder accessory: @escaping () -> Accessory
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            systemImage: systemImage,
+            tint: tint,
+            accessory: accessory,
+            bottomBar: { EmptyView() }
+        )
+    }
+}
+
+extension HubModuleHeader where Accessory == EmptyView, BottomBar == EmptyView {
+    init(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        tint: Color
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            systemImage: systemImage,
+            tint: tint,
+            accessory: { EmptyView() },
+            bottomBar: { EmptyView() }
+        )
+    }
+}
+
+struct HubTabBar<Tab: Hashable & Identifiable, TrailingAccessory: View>: View {
+    let tabs: [Tab]
+    @Binding var selection: Tab
+    let title: (Tab) -> String
+    let systemImage: (Tab) -> String
+    let tint: (Tab) -> Color
+    var badge: ((Tab) -> String?)? = nil
+    var onReorder: ((_ source: Tab, _ target: Tab) -> Void)? = nil
+    @ViewBuilder var trailingAccessory: () -> TrailingAccessory
+
+    @Namespace private var pillNamespace
+
+    var body: some View {
+        HStack(spacing: 8) {
+            GlassEffectContainer(spacing: 4) {
+                HStack(spacing: 4) {
+                    ForEach(tabs) { tab in
+                        tabView(for: tab)
+                    }
+                }
+                .padding(4)
+                .frame(maxWidth: .infinity)
+                .glassEffect(.regular, in: Capsule())
+            }
+            .frame(maxWidth: .infinity)
+
+            trailingAccessory()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func tabView(for tab: Tab) -> some View {
+        let button = tabButton(for: tab)
+        if let onReorder {
+            button
+                .draggable(String(describing: tab.id)) {
+                    Label(title(tab), systemImage: systemImage(tab))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .dropDestination(for: String.self) { items, _ in
+                    guard let raw = items.first,
+                          let source = tabs.first(where: { String(describing: $0.id) == raw }),
+                          source != tab else { return false }
+                    withAnimation(.snappy(duration: 0.2)) {
+                        onReorder(source, tab)
+                    }
+                    return true
+                }
+        } else {
+            button
+        }
+    }
+
+    private func tabButton(for tab: Tab) -> some View {
+        let isSelected = selection == tab
+        let tabTint = tint(tab)
+        return Button {
+            guard !isSelected else { return }
+            withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
+                selection = tab
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage(tab))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(isSelected ? tabTint : .secondary)
+                Text(title(tab))
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                if let badgeText = badge?(tab), !badgeText.isEmpty {
+                    Text(badgeText)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.22), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background {
+                if isSelected {
+                    Capsule(style: .continuous)
+                        .fill(tabTint.opacity(0.16))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(tabTint.opacity(0.32), lineWidth: 0.8)
+                        )
+                        .matchedGeometryEffect(id: "hub_tab_bar_pill", in: pillNamespace)
+                }
+            }
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+extension HubTabBar where TrailingAccessory == EmptyView {
+    init(
+        tabs: [Tab],
+        selection: Binding<Tab>,
+        title: @escaping (Tab) -> String,
+        systemImage: @escaping (Tab) -> String,
+        tint: @escaping (Tab) -> Color,
+        badge: ((Tab) -> String?)? = nil,
+        onReorder: ((_ source: Tab, _ target: Tab) -> Void)? = nil
+    ) {
+        self.init(
+            tabs: tabs,
+            selection: selection,
+            title: title,
+            systemImage: systemImage,
+            tint: tint,
+            badge: badge,
+            onReorder: onReorder,
+            trailingAccessory: { EmptyView() }
+        )
+    }
+}
+
 struct HubAccordionSection<Content: View>: View {
     let title: String
     let subtitle: String

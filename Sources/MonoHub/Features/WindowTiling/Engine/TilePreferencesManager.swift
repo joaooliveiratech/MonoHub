@@ -12,7 +12,7 @@ final class TilePreferencesManager {
     static let gapRange: ClosedRange<CGFloat> = 0...32
     static let snapThresholdRange: ClosedRange<CGFloat> = 10...60
     static let stepRange: ClosedRange<CGFloat> = 10...200
-    static let almostMaximizeRange: ClosedRange<CGFloat> = 70...95
+    static let almostMaximizeRange: ClosedRange<CGFloat> = 50...95
 
     private enum Keys {
         static let outerMargin = "MonoHub_Tile_outerMargin"
@@ -64,27 +64,43 @@ final class TilePreferencesManager {
     @ObservationIgnored private let defaults: UserDefaults
 
     var outerMargin: CGFloat {
-        didSet { defaults.set(Double(outerMargin), forKey: Keys.outerMargin) }
+        didSet {
+            guard outerMargin != oldValue else { return }
+            defaults.set(Double(outerMargin), forKey: Keys.outerMargin)
+        }
     }
 
     var windowGap: CGFloat {
-        didSet { defaults.set(Double(windowGap), forKey: Keys.windowGap) }
+        didSet {
+            guard windowGap != oldValue else { return }
+            defaults.set(Double(windowGap), forKey: Keys.windowGap)
+        }
     }
 
     var isSnapEnabled: Bool {
-        didSet { defaults.set(isSnapEnabled, forKey: Keys.isSnapEnabled) }
+        didSet {
+            guard isSnapEnabled != oldValue else { return }
+            defaults.set(isSnapEnabled, forKey: Keys.isSnapEnabled)
+        }
     }
 
     var isSnapPreviewEnabled: Bool {
-        didSet { defaults.set(isSnapPreviewEnabled, forKey: Keys.isSnapPreviewEnabled) }
+        didSet {
+            guard isSnapPreviewEnabled != oldValue else { return }
+            defaults.set(isSnapPreviewEnabled, forKey: Keys.isSnapPreviewEnabled)
+        }
     }
 
     var snapThreshold: CGFloat {
-        didSet { defaults.set(Double(snapThreshold), forKey: Keys.snapThreshold) }
+        didSet {
+            guard snapThreshold != oldValue else { return }
+            defaults.set(Double(snapThreshold), forKey: Keys.snapThreshold)
+        }
     }
 
     var repeatBehavior: RepeatBehavior {
         didSet {
+            guard repeatBehavior != oldValue else { return }
             defaults.set(repeatBehavior.rawValue, forKey: Keys.repeatBehavior)
             if repeatBehavior == .moveAcrossDisplays && !moveToAdjacentDisplayOnEdge {
                 moveToAdjacentDisplayOnEdge = true
@@ -93,68 +109,132 @@ final class TilePreferencesManager {
     }
 
     var moveToAdjacentDisplayOnEdge: Bool {
-        didSet { defaults.set(moveToAdjacentDisplayOnEdge, forKey: Keys.moveToAdjacentDisplayOnEdge) }
+        didSet {
+            guard moveToAdjacentDisplayOnEdge != oldValue else { return }
+            defaults.set(moveToAdjacentDisplayOnEdge, forKey: Keys.moveToAdjacentDisplayOnEdge)
+        }
     }
 
     var marginOnMaximize: Bool {
-        didSet { defaults.set(marginOnMaximize, forKey: Keys.marginOnMaximize) }
+        didSet {
+            guard marginOnMaximize != oldValue else { return }
+            defaults.set(marginOnMaximize, forKey: Keys.marginOnMaximize)
+        }
     }
 
     var actionStep: CGFloat {
-        didSet { defaults.set(Double(actionStep), forKey: Keys.actionStep) }
+        didSet {
+            guard actionStep != oldValue else { return }
+            defaults.set(Double(actionStep), forKey: Keys.actionStep)
+        }
     }
 
     var almostMaximizePercent: CGFloat {
-        didSet { defaults.set(Double(almostMaximizePercent), forKey: Keys.almostMaximizePercent) }
+        didSet {
+            guard almostMaximizePercent != oldValue else { return }
+            defaults.set(Double(almostMaximizePercent), forKey: Keys.almostMaximizePercent)
+        }
     }
 
     var bottomEdgeBehavior: BottomEdgeBehavior {
-        didSet { defaults.set(bottomEdgeBehavior.rawValue, forKey: Keys.bottomEdgeBehavior) }
+        didSet {
+            guard bottomEdgeBehavior != oldValue else { return }
+            defaults.set(bottomEdgeBehavior.rawValue, forKey: Keys.bottomEdgeBehavior)
+        }
     }
 
     var isSnapHapticEnabled: Bool {
-        didSet { defaults.set(isSnapHapticEnabled, forKey: Keys.isSnapHapticEnabled) }
+        didSet {
+            guard isSnapHapticEnabled != oldValue else { return }
+            defaults.set(isSnapHapticEnabled, forKey: Keys.isSnapHapticEnabled)
+        }
     }
 
     var restoresSizeOnDrag: Bool {
-        didSet { defaults.set(restoresSizeOnDrag, forKey: Keys.restoresSizeOnDrag) }
+        didSet {
+            guard restoresSizeOnDrag != oldValue else { return }
+            defaults.set(restoresSizeOnDrag, forKey: Keys.restoresSizeOnDrag)
+        }
     }
 
     var isModifierDragEnabled: Bool {
-        didSet { defaults.set(isModifierDragEnabled, forKey: Keys.isModifierDragEnabled) }
+        didSet {
+            guard isModifierDragEnabled != oldValue else { return }
+            defaults.set(isModifierDragEnabled, forKey: Keys.isModifierDragEnabled)
+        }
     }
 
     var dragModifier: DragModifier {
-        didSet { defaults.set(dragModifier.rawValue, forKey: Keys.dragModifier) }
+        didSet {
+            guard dragModifier != oldValue else { return }
+            defaults.set(dragModifier.rawValue, forKey: Keys.dragModifier)
+        }
     }
 
     var showMenuBarIcon: Bool {
-        didSet { defaults.set(showMenuBarIcon, forKey: Keys.showMenuBarIcon) }
+        didSet {
+            guard showMenuBarIcon != oldValue else { return }
+            defaults.set(showMenuBarIcon, forKey: Keys.showMenuBarIcon)
+        }
     }
 
     var focusScope: FocusScope {
-        didSet { defaults.set(focusScope.rawValue, forKey: Keys.focusScope) }
+        didSet {
+            guard focusScope != oldValue else { return }
+            defaults.set(focusScope.rawValue, forKey: Keys.focusScope)
+        }
     }
 
     var directionalFocusFallback: DirectionalFocusFallback {
-        didSet { defaults.set(directionalFocusFallback.rawValue, forKey: Keys.directionalFocusFallback) }
+        didSet {
+            guard directionalFocusFallback != oldValue else { return }
+            defaults.set(directionalFocusFallback.rawValue, forKey: Keys.directionalFocusFallback)
+        }
     }
 
     var showFocusHUD: Bool {
-        didSet { defaults.set(showFocusHUD, forKey: Keys.showFocusHUD) }
+        didSet {
+            guard showFocusHUD != oldValue else { return }
+            defaults.set(showFocusHUD, forKey: Keys.showFocusHUD)
+        }
     }
 
     var warpCursorOnFocus: Bool {
-        didSet { defaults.set(warpCursorOnFocus, forKey: Keys.warpCursorOnFocus) }
+        didSet {
+            guard warpCursorOnFocus != oldValue else { return }
+            defaults.set(warpCursorOnFocus, forKey: Keys.warpCursorOnFocus)
+        }
     }
 
     private(set) var excludedBundleIdentifiers: [String] = []
     @ObservationIgnored private var excludedBundleSet: Set<String> = []
     @ObservationIgnored private var pidBundleCache: [pid_t: String] = [:]
+    @ObservationIgnored private var cachedShortcutIndex: [ShortcutKey: [WindowAction]] = [:]
 
     var activeShortcutCount: Int {
-        WindowAction.allCases.reduce(into: 0) { count, action in
-            if shortcut(for: action) != nil { count += 1 }
+        _ = customShortcuts
+        _ = disabledShortcuts
+        return cachedShortcutIndex.values.reduce(into: 0) { $0 += $1.count }
+    }
+
+    var sharedShortcutGroups: [(shortcut: ShortcutKey, actions: [WindowAction])] {
+        _ = customShortcuts
+        _ = disabledShortcuts
+        return cachedShortcutIndex
+            .filter { $0.value.count > 1 }
+            .sorted { lhs, rhs in
+                let leftOrder = WindowAction.allCases.firstIndex(of: lhs.value[0]) ?? 0
+                let rightOrder = WindowAction.allCases.firstIndex(of: rhs.value[0]) ?? 0
+                return leftOrder < rightOrder
+            }
+            .map { (shortcut: $0.key, actions: $0.value) }
+    }
+
+    var sharedShortcutCount: Int {
+        _ = customShortcuts
+        _ = disabledShortcuts
+        return cachedShortcutIndex.values.reduce(into: 0) { count, actions in
+            if actions.count > 1 { count += 1 }
         }
     }
 
@@ -253,24 +333,37 @@ final class TilePreferencesManager {
     }
 
     func action(using shortcut: ShortcutKey) -> WindowAction? {
-        WindowAction.allCases.first { self.shortcut(for: $0) == shortcut }
+        actions(using: shortcut).first
     }
 
+    func actions(using shortcut: ShortcutKey) -> [WindowAction] {
+        _ = customShortcuts
+        _ = disabledShortcuts
+        return cachedShortcutIndex[shortcut] ?? []
+    }
+
+    func sharedPartners(for action: WindowAction) -> [WindowAction] {
+        guard let key = shortcut(for: action) else { return [] }
+        let group = actions(using: key)
+        guard group.count > 1 else { return [] }
+        return group.filter { $0 != action }
+    }
+
+    /// Assigns `shortcut` to `action`. Multiple actions may share the same shortcut to cycle
+    /// between their states on repeated presses. Returns any other actions sharing `shortcut`.
     @discardableResult
-    func setShortcut(_ shortcut: ShortcutKey?, for action: WindowAction) -> WindowAction? {
-        var displaced: WindowAction?
-        if let shortcut, let owner = self.action(using: shortcut), owner != action {
-            assign(nil, to: owner)
-            displaced = owner
-        }
+    func setShortcut(_ shortcut: ShortcutKey?, for action: WindowAction) -> [WindowAction] {
         assign(shortcut, to: action)
+        rebuildShortcutIndex()
         persistShortcuts()
-        return displaced
+        guard let shortcut else { return [] }
+        return actions(using: shortcut).filter { $0 != action }
     }
 
     func resetShortcutsToDefaults() {
         customShortcuts.removeAll()
         disabledShortcuts.removeAll()
+        rebuildShortcutIndex()
         persistShortcuts()
     }
 
@@ -348,19 +441,18 @@ final class TilePreferencesManager {
         if let disabledList {
             disabledShortcuts = Set(disabledList).intersection(Self.actionKeys)
         }
-        removeDuplicateShortcuts()
+        rebuildShortcutIndex()
     }
 
-    private func removeDuplicateShortcuts() {
-        var seen: Set<ShortcutKey> = []
+    private func rebuildShortcutIndex() {
+        var index: [ShortcutKey: [WindowAction]] = [:]
+        index.reserveCapacity(WindowAction.allCases.count)
         for action in WindowAction.allCases {
-            guard let shortcut = shortcut(for: action) else { continue }
-            if seen.contains(shortcut) {
-                assign(nil, to: action)
-            } else {
-                seen.insert(shortcut)
+            if let key = shortcut(for: action) {
+                index[key, default: []].append(action)
             }
         }
+        cachedShortcutIndex = index
     }
 
     private func persistShortcuts() {
@@ -463,7 +555,7 @@ extension TilePreferencesManager {
             customShortcuts = (snapshot.customShortcuts ?? [:])
                 .filter { Self.actionKeys.contains($0.key) && $0.value.isValidGlobalShortcut }
             disabledShortcuts = Set(snapshot.disabledShortcuts ?? []).intersection(Self.actionKeys)
-            removeDuplicateShortcuts()
+            rebuildShortcutIndex()
             persistShortcuts()
         }
     }

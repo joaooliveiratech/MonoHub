@@ -49,15 +49,73 @@ nonisolated enum AppUninstallEngine {
     }
 
     static func removeOrphans(_ orphans: [OrphanItem], options: CleanupOptions) async -> RemovalReport {
+        let uid = getuid()
+        for orphan in orphans where orphan.category == .launchAgents {
+            let plistLabel: String
+            if let data = try? Data(contentsOf: orphan.url),
+               let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+               let label = dict["Label"] as? String, !label.isEmpty {
+                plistLabel = label
+            } else {
+                plistLabel = orphan.url.deletingPathExtension().lastPathComponent
+            }
+            _ = await ProcessRunner.run("/bin/launchctl", ["bootout", "gui/\(uid)/\(plistLabel)"], timeout: .seconds(5))
+        }
+
+        // Flush cfprefsd for orphaned preferences so macOS does not immediately recreate deleted plists
+        for orphan in orphans where orphan.category == .preferences {
+            let domain = orphan.url.deletingPathExtension().lastPathComponent
+            if PathSafety.isValidBundleIdentifier(domain) {
+                _ = await ProcessRunner.run("/usr/bin/defaults", ["delete", domain], timeout: .seconds(5))
+            }
+        }
+
         let roots = OrphanScanner.allowedRoots
         let targets = orphans.map {
             RemovalTarget(url: $0.url, displayName: $0.name, size: $0.size, allowedRoots: roots)
         }
-        return await CleanupExecutor.execute(
+
+        var report = await CleanupExecutor.execute(
             targets,
             options: options,
             action: localized("Orphaned Remnants Clean"),
             details: { report in localized("Removed %d remnants of uninstalled apps", report.removedURLs.count) }
         )
+
+        // When deleting permanently, if stubborn remnants STILL remain after standard removal
+        // (e.g. root-owned files), retry with administrator privileges on strictly validated paths.
+        if options.deletionMode == .deletePermanently && !report.errors.isEmpty {
+            let alreadyRemoved = Set(report.removedURLs.map(\.standardizedFileURL))
+            let remaining = targets.filter { target in
+                let std = target.url.standardizedFileURL
+                guard !alreadyRemoved.contains(std) else { return false }
+                guard SafeFileRemover.validate(std, allowedRoots: roots) == nil else { return false }
+                return (try? FileManager.default.attributesOfItem(atPath: std.path)) != nil
+            }
+            if !remaining.isEmpty {
+                let quotedPaths = remaining.map { SafeFileRemover.shellQuote($0.url.standardizedFileURL.path) }.joined(separator: " ")
+                let shellCmd = "/usr/bin/chflags -R nouchg \(quotedPaths) 2>/dev/null; /bin/rm -rf -- \(quotedPaths)"
+                let escapedForAppleScript = shellCmd
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                let adminScript = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
+                if let output = await ProcessRunner.run("/usr/bin/osascript", ["-e", adminScript], timeout: .seconds(60)),
+                   output.succeeded {
+                    var stillRemainingErrors: [String] = []
+                    for target in remaining {
+                        let std = target.url.standardizedFileURL
+                        if (try? FileManager.default.attributesOfItem(atPath: std.path)) == nil {
+                            report.removedURLs.append(std)
+                            report.bytesFreed += target.size
+                        } else {
+                            stillRemainingErrors.append("\(target.displayName): \(localized("Item still exists on disk after removal attempt."))")
+                        }
+                    }
+                    report.errors = stillRemainingErrors
+                }
+            }
+        }
+
+        return report
     }
 }

@@ -210,6 +210,14 @@ struct NotchModulesSection: View {
                 title: localized("Show quick peek on track change"),
                 isOn: $preferences.showTrackChangePeek
             )
+            HubToggleRow(
+                title: localized("Show current lyric line in Music peek"),
+                isOn: $preferences.musicShowLyricsInPeek
+            )
+            HubToggleRow(
+                title: localized("Tint closed notch Liquid Glass border with album artwork color"),
+                isOn: $preferences.musicDynamicNotchBorder
+            )
 
         case .timer:
             HubStepperRow(
@@ -387,6 +395,11 @@ struct NotchModulesSection: View {
                 range: 4...30,
                 step: 2,
                 valueLabel: String(format: localized("%d files"), preferences.shelfMaxItems)
+            )
+            HubToggleRow(
+                title: localized("Quick Drop action zones when dragging over closed notch"),
+                subtitle: localized("AirDrop, Shelf, WebP/HEIC/MP4 conversion, and Copy Path"),
+                isOn: $preferences.enableQuickDropZones
             )
 
         case .clipboard:
@@ -575,6 +588,10 @@ struct NotchLiveActivitySection: View {
             HubToggleRow(
                 title: localized("Alert on CPU spike and thermal pressure (Peek)"),
                 isOn: $preferences.showSystemAlertPeek
+            )
+            HubToggleRow(
+                title: localized("Alert when downloads, builds, or conversions complete (Peek)"),
+                isOn: $preferences.showProgressCompletionPeek
             )
         }
     }

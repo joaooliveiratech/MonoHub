@@ -3,11 +3,12 @@ import AppKit
 import Observation
 
 enum NotchPeek: Equatable {
-    case track(title: String, artist: String)
+    case track(title: String, artist: String, lyricLine: String? = nil)
     case timerFinished
     case quotaReset(provider: String, window: String)
     case thermalAlert(temperature: Double, state: String)
     case cpuPeak(process: String, usage: Double)
+    case taskCompleted(title: String, detail: String, kind: NotchProgressTaskKind, fileURL: URL?)
 }
 
 struct ClosedNotchMetrics: Equatable {
@@ -35,6 +36,7 @@ final class LiveActivityCenter {
     @ObservationIgnored private var peekTask: Task<Void, Never>?
     @ObservationIgnored private var boundaryTimer: Timer?
     @ObservationIgnored private var boundaryDate: Date?
+    @ObservationIgnored private var lastCalendarSignature: Int = 0
     @ObservationIgnored private var lastPeekedTitle: String = ""
     @ObservationIgnored private var lastPeekedDate: Date = .distantPast
     private var clockTick: Int = 0
@@ -43,6 +45,10 @@ final class LiveActivityCenter {
     static let combinedWing: CGFloat = 96
     static let hudWing: CGFloat = 84
     static let peekHeight: CGFloat = 40
+    /// Smallest idle wing worth drawing next to a physical notch.
+    static let minIdleWing: CGFloat = 30
+    /// Smallest wing that keeps a compact live activity glyph legible.
+    static let minActivityWing: CGFloat = 34
 
     private init() {}
 
@@ -86,8 +92,9 @@ final class LiveActivityCenter {
 
     func isPeekEffective(for peek: NotchPeek?) -> Bool {
         guard let peek else { return false }
-        if case .track = peek, (primary == .music || secondary == .music) {
-            return false
+        if case .track(_, _, let lyricLine) = peek, (primary == .music || secondary == .music) {
+            // Suppress redundant track-change peek when music is already displayed, unless a lyric snippet is attached
+            return lyricLine != nil && NotchPreferences.shared.musicShowLyricsInPeek
         }
         return true
     }
@@ -134,7 +141,8 @@ final class LiveActivityCenter {
         hasPeek: Bool,
         hasIdleContent: Bool = false,
         idleWingWidth: CGFloat = 68,
-        idleWithActivityMode: NotchIdleWithActivityMode = .whenIdleOnly
+        idleWithActivityMode: NotchIdleWithActivityMode = .whenIdleOnly,
+        menuBarWingCap: CGFloat? = nil
     ) -> ClosedNotchMetrics {
         var width: CGFloat
         var bubble: CGFloat = 0
@@ -168,6 +176,21 @@ final class LiveActivityCenter {
                 width = max(idleVirtualWidth, 330)
             } else {
                 width = max(idleVirtualWidth, 210)
+            }
+        }
+
+        // Physical notch: never let persistent wings collide with menu bar items or the
+        // macOS `»` overflow chevron. Transient HUDs keep their full size.
+        if hasHardwareNotch, !hudVisible, let cap = menuBarWingCap {
+            let currentWing = max(0, (width - notchWidth) / 2)
+            if primary == nil {
+                // Idle decoration is optional: hide it entirely rather than cram it.
+                let wing = currentWing >= minIdleWing && cap >= minIdleWing ? min(currentWing, cap) : 0
+                width = notchWidth + wing * 2
+            } else {
+                // Live activities stay legible with a compact floor.
+                let wing = min(currentWing, max(cap, minActivityWing))
+                width = notchWidth + wing * 2
             }
         }
 
@@ -219,14 +242,15 @@ final class LiveActivityCenter {
             hasPeek: isPeekEffective(for: peek),
             hasIdleContent: hasIdleContent,
             idleWingWidth: prefs.idleWingWidth,
-            idleWithActivityMode: prefs.idleWithActivityMode
+            idleWithActivityMode: prefs.idleWithActivityMode,
+            menuBarWingCap: prefs.avoidMenuBarItems ? MenuBarSafeAreaMonitor.shared.wingCap(for: geometry) : nil
         )
     }
 
     func showPeek(_ peek: NotchPeek, duration: TimeInterval = 3.0) {
         guard isRunning, !NotchWindowController.shared.isExpanded else { return }
-        if case .track = peek, (primary == .music || secondary == .music) {
-            return
+        if case .track(_, _, let lyricLine) = peek, (primary == .music || secondary == .music) {
+            guard lyricLine != nil && NotchPreferences.shared.musicShowLyricsInPeek else { return }
         }
         peekTask?.cancel()
         self.peek = peek
@@ -250,7 +274,8 @@ final class LiveActivityCenter {
               track.isPlaying,
               !track.isEmpty else { return }
 
-        if primary == .music || secondary == .music {
+        let lyric = prefs.musicShowLyricsInPeek ? MediaPlaybackManager.shared.currentLyricLine() : nil
+        if (primary == .music || secondary == .music) && lyric == nil {
             return
         }
 
@@ -260,7 +285,12 @@ final class LiveActivityCenter {
 
         lastPeekedTitle = track.title
         lastPeekedDate = Date()
-        showPeek(.track(title: track.title, artist: track.artist))
+        showPeek(.track(title: track.title, artist: track.artist, lyricLine: lyric))
+    }
+
+    func taskDidComplete(title: String, detail: String, kind: NotchProgressTaskKind, fileURL: URL?) {
+        guard isRunning, NotchPreferences.shared.showProgressCompletionPeek else { return }
+        showPeek(.taskCompleted(title: title, detail: detail, kind: kind, fileURL: fileURL), duration: 4.5)
     }
 
     func timerDidComplete() {
@@ -324,11 +354,16 @@ final class LiveActivityCenter {
     }
 
     static var topProvider: ProviderType {
-        let enabled = QuotaPreferencesManager.shared.enabledProviders
+        let prefs = QuotaPreferencesManager.shared
+        if let pinned = prefs.primaryProvider, prefs.isProviderEnabled(pinned) {
+            return pinned
+        }
+        let enabled = prefs.enabledProviders
         var best: (ProviderType, Double)? = nil
         for p in enabled {
             let st = QuotaManager.shared.status(for: p)
-            if let pct = st.primaryUsagePercent ?? (st.windows.first?.effectiveUsedPercent) {
+            let preferredWindow = prefs.preferredWindowID(for: p)
+            if let pct = st.primaryUsagePercent(preferredWindowID: preferredWindow) ?? (st.windows.first?.effectiveUsedPercent) {
                 if best == nil || pct > best!.1 {
                     best = (p, pct)
                 }
@@ -380,10 +415,29 @@ final class LiveActivityCenter {
 
     private func scheduleCalendarBoundary() {
         let prefs = NotchPreferences.shared
+        let events = CalendarManager.shared.upcomingEvents
+        var hasher = Hasher()
+        hasher.combine(isRunning)
+        hasher.combine(prefs.showCalendarLiveActivity)
+        hasher.combine(prefs.calendarLiveActivityLeadMinutes)
+        hasher.combine(clockTick)
+        hasher.combine(events.count)
+        for event in events {
+            hasher.combine(event.id)
+            hasher.combine(event.startDate)
+            hasher.combine(event.endDate)
+            hasher.combine(event.isAllDay)
+        }
+        let signature = hasher.finalize()
+        if signature == lastCalendarSignature, (boundaryDate == nil || boundaryTimer?.isValid == true) {
+            return
+        }
+        lastCalendarSignature = signature
+
         let next: Date? = (isRunning && prefs.showCalendarLiveActivity)
             ? Self.nextCalendarBoundary(
                 after: Date(),
-                events: CalendarManager.shared.upcomingEvents,
+                events: events,
                 leadMinutes: prefs.calendarLiveActivityLeadMinutes
             )
             : nil
@@ -416,6 +470,10 @@ final class LiveActivityCenter {
         return LiveActivityCenter.resolve(priority: prefs.liveActivityPriority) { kind in
             guard prefs.isLiveActivityEnabled(kind) else { return false }
             switch kind {
+            case .meeting:
+                return MeetingStatusMonitor.shared.shouldShowMeetingPill
+            case .progress:
+                return DownloadBuildMonitor.shared.hasActiveTasks
             case .music: return playback.isAvailable && track.isPlaying && !track.isEmpty
             case .timer: return LiveActivityCenter.isTimerActive(timerModel, includePaused: prefs.showPausedTimerActivity)
             case .calendar: return events.contains { !$0.isAllDay && $0.isActiveOrStartingSoon(withinMinutes: leadMinutes) }
@@ -428,6 +486,8 @@ final class LiveActivityCenter {
                     cpuThreshold: prefs.heavyProcessThreshold,
                     tempThreshold: prefs.thermalAlertThreshold
                 )
+            case .pushToTalk:
+                return PushToTalkManager.shared.shouldShowNotchIndicator
             }
         }
     }

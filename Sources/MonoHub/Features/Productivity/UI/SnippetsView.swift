@@ -1,11 +1,21 @@
 import SwiftUI
 import AppKit
 
+private enum SnippetsSectionID: String, CaseIterable, Identifiable {
+    case controls
+    case tokens
+    case library
+
+    var id: String { rawValue }
+}
+
 struct SnippetsView: View {
     @Bindable private var snippetManager = SnippetManager.shared
     @State private var searchQuery: String = ""
     @State private var showingAddSheet: Bool = false
     @State private var editingSnippet: SnippetItem?
+    @State private var expandedSections: Set<SnippetsSectionID> = []
+    @State private var filterText = ""
     private let permissions = PermissionsManager.shared
 
     init() {}
@@ -23,18 +33,82 @@ struct SnippetsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if !permissions.hasAccessibility {
-                    accessibilityWarningBanner
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: localized("Text Expansion & Snippets"),
+                subtitle: localized("Expand abbreviations inline system-wide with dynamic variables like {date}, {time}, and {clipboard}."),
+                systemImage: "character.cursor.ibeam",
+                tint: .indigo
+            ) {
+                HStack(spacing: 8) {
+                    StatusBadge(
+                        snippetManager.isEnabled ? localized("Active") : localized("Paused"),
+                        icon: snippetManager.isEnabled ? "checkmark.circle.fill" : "pause.circle.fill",
+                        color: snippetManager.isEnabled ? .green : .secondary
+                    )
+                    Button {
+                        showingAddSheet = true
+                    } label: {
+                        Label(localized("New Snippet"), systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.indigo)
+                    .controlSize(.regular)
+                    .fixedSize()
                 }
-
-                headerControlBar
-                tokensGuideCard
-                snippetsListCard
             }
-            .padding(20)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !permissions.hasAccessibility {
+                        accessibilityWarningBanner
+                    }
+
+                    HubAccordionSection(
+                        title: localized("Expansion Engine"),
+                        subtitle: localized("Enable or pause inline text expansion across macOS apps."),
+                        badgeText: snippetManager.isEnabled ? localized("Enabled") : localized("Disabled"),
+                        badgeColor: snippetManager.isEnabled ? .green : .secondary,
+                        systemImage: "character.cursor.ibeam",
+                        tint: .indigo,
+                        isExpanded: $expandedSections.contains(.controls)
+                    ) {
+                        headerControlBar
+                    }
+
+                    HubAccordionSection(
+                        title: localized("Dynamic Variables Guide"),
+                        subtitle: localized("Insert dynamic date, time, clipboard, and UUID placeholders into snippets."),
+                        badgeText: "{date} • {uuid}",
+                        badgeColor: .purple,
+                        systemImage: "curlybraces",
+                        tint: .purple,
+                        isExpanded: $expandedSections.contains(.tokens)
+                    ) {
+                        tokensGuideCard
+                    }
+
+                    HubAccordionSection(
+                        title: localized("Snippets Library"),
+                        subtitle: localized("Search, add, edit, and toggle your text expansion abbreviations."),
+                        badgeText: "\(snippetManager.snippets.count)",
+                        badgeColor: .blue,
+                        systemImage: "list.bullet.rectangle",
+                        tint: .blue,
+                        isExpanded: $expandedSections.contains(.library)
+                    ) {
+                        snippetsListCard
+                    }
+                }
+                .padding(HubMetrics.pagePadding)
+            }
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                AccordionExpandToolbarButton(expandedSections: $expandedSections)
+            }
+        }
+        .accordionFilter($filterText)
         .sheet(isPresented: $showingAddSheet) {
             SnippetEditSheet(snippet: nil) { newSnippet in
                 snippetManager.addSnippet(newSnippet)

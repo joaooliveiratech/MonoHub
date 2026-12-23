@@ -54,8 +54,9 @@ struct DevEnvView: View {
                     categoryCardsRow
                     Divider()
                     envTable
-                    Divider()
-                    selectionBar
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            selectionBar
+                        }
                 }
             }
         }
@@ -182,10 +183,8 @@ struct DevEnvView: View {
                     let catBytes = catItems.reduce(0) { $0 + $1.sizeBytes }
 
                     Button {
-                        if selectedCategory == cat {
-                            selectedCategory = nil
-                        } else {
-                            selectedCategory = cat
+                        withAnimation(.snappy(duration: 0.2)) {
+                            selectedCategory = selectedCategory == cat ? nil : cat
                         }
                     } label: {
                         HStack(spacing: 8) {
@@ -197,19 +196,20 @@ struct DevEnvView: View {
                                     .font(.caption.weight(.medium))
                                     .lineLimit(1)
                                 Text(Formatting.bytes(catBytes))
-                                    .font(.caption2.weight(.bold))
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(
-                            selectedCategory == cat ? cat.color.opacity(0.15) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 8)
+                            selectedCategory == cat ? cat.color.opacity(0.16) : Color.primary.opacity(0.04),
+                            in: Capsule()
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(selectedCategory == cat ? cat.color : Color.secondary.opacity(0.2), lineWidth: 1)
+                            Capsule()
+                                .strokeBorder(selectedCategory == cat ? cat.color.opacity(0.6) : Color.primary.opacity(0.1), lineWidth: selectedCategory == cat ? 1 : 0.5)
                         )
                     }
                     .buttonStyle(.plain)
@@ -267,22 +267,14 @@ struct DevEnvView: View {
             .width(min: 90, ideal: 110)
 
             TableColumn(localized("Size")) { item in
-                Text(Formatting.bytes(item.sizeBytes))
-                    .font(.caption.weight(.semibold))
+                SizeText(bytes: item.sizeBytes)
             }
-            .width(min: 80, ideal: 100)
+            .width(min: 80, ideal: 95)
 
-            TableColumn(localized("Actions")) { item in
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 12))
-                }
-                .buttonStyle(.plain)
-                .help(localized("Reveal in Finder"))
+            TableColumn("") { item in
+                RevealInFinderButton(url: item.url)
             }
-            .width(36)
+            .width(24)
         }
     }
 

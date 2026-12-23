@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import IOKit.ps
 import Observation
 
 nonisolated struct IdleInteractionSnapshot: Equatable, Sendable {
@@ -39,10 +40,14 @@ final class IdleInteractionMonitor {
     @ObservationIgnored private var localMouseMonitor: Any?
     @ObservationIgnored private var globalMouseMonitor: Any?
     @ObservationIgnored private var powerStateObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var thermalStateObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var idleTimer: Timer?
     @ObservationIgnored private var renderTimer: Timer?
     @ObservationIgnored private var currentRenderInterval: TimeInterval = 0
+    @ObservationIgnored private var lastPowerCheckTimestamp: TimeInterval = 0
+    @ObservationIgnored private var cachedOnACPower: Bool = true
     @ObservationIgnored private var activeViewCount: Int = 0
+    @ObservationIgnored private var previewViewCount: Int = 0
     @ObservationIgnored private var burstTask: Task<Void, Never>?
     @ObservationIgnored private var isMonitoring = false
 
@@ -71,6 +76,16 @@ final class IdleInteractionMonitor {
             }
         }
 
+        thermalStateObserver = NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.syncRenderTimer()
+            }
+        }
+
         syncInteractionMonitors()
         syncRenderTimer()
     }
@@ -84,6 +99,7 @@ final class IdleInteractionMonitor {
             && NotchPreferences.shared.idleInteractionMode != .alwaysActive
             && !NotchWindowController.shared.isDisplayAsleep
             && !AppExclusionManager.shared.isSuppressed
+            && (!NotchWindowController.shared.isExpanded || previewViewCount > 0)
 
         if needsInputMonitors {
             installEventMonitorsIfNeeded()
@@ -108,11 +124,9 @@ final class IdleInteractionMonitor {
             }
         }
 
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    IdleInteractionMonitor.shared.recordMouseFromMonitor()
-                }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.recordMouseFromMonitor()
             }
             return event
         }
@@ -146,29 +160,81 @@ final class IdleInteractionMonitor {
             NotificationCenter.default.removeObserver(powerStateObserver)
             self.powerStateObserver = nil
         }
+        if let thermalStateObserver {
+            NotificationCenter.default.removeObserver(thermalStateObserver)
+            self.thermalStateObserver = nil
+        }
         energy = 0
         typingEnergy = 0
         if isInteracting { isInteracting = false }
     }
 
-    func registerActiveView() {
-        activeViewCount += 1
+    func registerActiveView(isPreview: Bool = false) {
+        if isPreview {
+            previewViewCount += 1
+        } else {
+            activeViewCount += 1
+        }
+        syncInteractionMonitors()
         syncRenderTimer()
     }
 
-    func unregisterActiveView() {
-        activeViewCount = max(0, activeViewCount - 1)
+    func unregisterActiveView(isPreview: Bool = false) {
+        if isPreview {
+            previewViewCount = max(0, previewViewCount - 1)
+        } else {
+            activeViewCount = max(0, activeViewCount - 1)
+        }
+        syncInteractionMonitors()
         syncRenderTimer()
+    }
+
+    nonisolated static func recommendedFrameInterval(
+        mode: NotchIdleInteractionMode,
+        isInteracting: Bool,
+        isLowPowerMode: Bool,
+        isOnACPower: Bool,
+        thermalState: ProcessInfo.ThermalState
+    ) -> TimeInterval {
+        let isConstrained = isLowPowerMode || thermalState == .serious || thermalState == .critical
+        if isConstrained {
+            // 12 FPS under Low Power Mode or thermal pressure: smooth enough while conserving energy
+            return 1.0 / 12.0
+        }
+        if mode == .alwaysActive || isInteracting {
+            // 30 FPS on AC power, 20 FPS on battery: fluid motion with minimal CPU/GPU wakeups
+            return isOnACPower ? (1.0 / 30.0) : (1.0 / 20.0)
+        }
+        return 1.0 / 12.0
+    }
+
+    private func isOnACPower() -> Bool {
+        if BatteryManager.shared.isMonitoring {
+            return BatteryManager.shared.batteryInfo.isPluggedIn
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastPowerCheckTimestamp < 15.0 {
+            return cachedOnACPower
+        }
+        lastPowerCheckTimestamp = now
+        if let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+           let type = IOPSGetProvidingPowerSourceType(snapshot)?.takeRetainedValue() as String? {
+            cachedOnACPower = (type == kIOPSACPowerValue)
+        } else {
+            cachedOnACPower = true
+        }
+        return cachedOnACPower
     }
 
     func syncRenderTimer() {
+        let hasNotchView = activeViewCount > 0 && !NotchWindowController.shared.isExpanded
+        let hasPreviewView = previewViewCount > 0
         guard isMonitoring,
               !AppInfo.isRunningTests,
-              activeViewCount > 0,
+              hasNotchView || hasPreviewView,
               NotchPreferences.shared.idleAnimation != .none,
               !NotchWindowController.shared.isDisplayAsleep,
-              !AppExclusionManager.shared.isSuppressed,
-              !NotchWindowController.shared.isExpanded else {
+              !AppExclusionManager.shared.isSuppressed else {
             stopRenderTimer()
             return
         }
@@ -177,22 +243,30 @@ final class IdleInteractionMonitor {
             stopRenderTimer()
             return
         }
-        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        let desiredInterval: TimeInterval = isInteracting
-            ? (lowPower ? 0.18 : 0.125)
-            : (lowPower ? 0.36 : 0.25)
+        let processInfo = ProcessInfo.processInfo
+        let desiredInterval = Self.recommendedFrameInterval(
+            mode: mode,
+            isInteracting: isInteracting,
+            isLowPowerMode: processInfo.isLowPowerModeEnabled,
+            isOnACPower: isOnACPower(),
+            thermalState: processInfo.thermalState
+        )
         if let timer = renderTimer, timer.isValid, abs(currentRenderInterval - desiredInterval) < 0.001 {
             return
         }
         stopRenderTimer()
         currentRenderInterval = desiredInterval
+        lastTickTimestamp = Date().timeIntervalSinceReferenceDate
         let timer = Timer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.tickDate = Date()
+                let nowDate = Date()
+                self.advancePhases(to: nowDate.timeIntervalSinceReferenceDate)
+                self.tickDate = nowDate
             }
         }
-        timer.tolerance = desiredInterval * 0.30
+        // Tight tolerance prevents visible frame pacing jitter while still allowing macOS coalescing
+        timer.tolerance = min(0.008, desiredInterval * 0.12)
         RunLoop.main.add(timer, forMode: .common)
         renderTimer = timer
     }
@@ -320,15 +394,15 @@ final class IdleInteractionMonitor {
     private func advancePhases(to now: TimeInterval) {
         let rawDt = max(0.0, now - lastTickTimestamp)
         guard rawDt > 0 else { return }
-        let interactiveDt = min(30.0, rawDt)
+        let clampedDt = min(0.25, rawDt)
         lastTickTimestamp = now
 
         let speed = max(0.4, min(2.5, NotchPreferences.shared.idleAnimationSpeed))
         let curEnergy = decayedEnergy(at: now)
 
-        continuousPhase += rawDt * speed
+        continuousPhase += clampedDt * speed
         let interactiveRate = curEnergy > 0.08 ? (0.55 + curEnergy * 0.55) : 0.16
-        interactivePhase += interactiveDt * speed * interactiveRate
+        interactivePhase += clampedDt * speed * interactiveRate
     }
 
     private func decayedEnergy(at now: TimeInterval) -> Double {
@@ -366,7 +440,8 @@ final class IdleInteractionMonitor {
         let speed = max(0.4, min(2.5, speedMultiplier))
 
         if mode == .alwaysActive {
-            let phase = continuousPhase + rawExtraDt * speed
+            let extraDt = min(0.25, rawExtraDt)
+            let phase = continuousPhase + extraDt * speed
             let syntheticStrokes = Int(phase * 5.5)
             return IdleInteractionSnapshot(
                 phase: phase,

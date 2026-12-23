@@ -5,8 +5,10 @@ import UniformTypeIdentifiers
 struct NotchContainerView: View {
     private let preferences = NotchPreferences.shared
     private let center = LiveActivityCenter.shared
+    private let quickDrop = QuickDropManager.shared
+    private let playback = MediaPlaybackManager.shared
 
-    let screen: NSScreen
+    let screenID: String
     @Binding var isExpanded: Bool
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -14,24 +16,30 @@ struct NotchContainerView: View {
 
     @State private var languageRawValue: String = PreferencesManager.shared.language.rawValue
     @State private var isHovering: Bool = false
+    @State private var isClosedDropTargeted: Bool = false
     @State private var hoverTask: Task<Void, Never>?
     @State private var collapseTask: Task<Void, Never>?
 
-    init(screen: NSScreen, isExpanded: Binding<Bool>) {
-        self.screen = screen
+    init(screenID: String, isExpanded: Binding<Bool>) {
+        self.screenID = screenID
         self._isExpanded = isExpanded
     }
 
-    private func effectiveHeaderHeight(for geometry: ScreenNotchGeometry) -> CGFloat {
-        if geometry.hasHardwareNotch && preferences.hardwareNotchTabBarStyle == .splitEars {
-            return max(geometry.notchHeight, 36)
+    private var dynamicArtworkTint: Color? {
+        guard preferences.musicDynamicNotchBorder,
+              playback.currentTrack.isPlaying,
+              let dominant = playback.artworkDominantColor else {
+            return nil
         }
-        return geometry.expandedHeaderHeight
+        return dominant
     }
 
     private func ambientTint(isExpanded: Bool) -> Color {
         if isExpanded {
             return preferences.resolvedActiveTab.accentColor
+        }
+        if let artworkTint = dynamicArtworkTint {
+            return artworkTint
         }
         if let primary = center.primary {
             return primary.tint
@@ -43,34 +51,42 @@ struct NotchContainerView: View {
     }
 
     var body: some View {
-        let geometry = DisplayManager.calculateGeometry(for: screen, preferences: preferences)
+        let geometry = DisplayManager.shared.geometry(for: screenID, preferences: preferences)
         let closedMetrics = center.metrics(for: geometry)
-        let hoverBounceActive = isHovering && !isExpanded && preferences.dynamicIslandHoverBounce
-        let headerHeight = effectiveHeaderHeight(for: geometry)
+        let isQuickDropActive = !isExpanded && quickDrop.isDropPanelVisible
+        let hoverBounceActive = isHovering && !isExpanded && !isQuickDropActive && preferences.dynamicIslandHoverBounce
+        let headerHeight = geometry.effectiveHeaderHeight(tabBarStyle: preferences.hardwareNotchTabBarStyle)
         let expandedTargetHeight = preferences.effectiveExpandedHeight(
             for: preferences.resolvedActiveTab,
             headerHeight: headerHeight
         )
         let currentWidth: CGFloat = isExpanded
             ? preferences.openNotchWidth
-            : closedMetrics.width + (hoverBounceActive ? 12 : 0)
+            : (isQuickDropActive
+                ? max(closedMetrics.width, QuickDropManager.panelWidth)
+                : closedMetrics.width + (hoverBounceActive ? 12 : 0))
         let currentHeight: CGFloat = isExpanded
             ? expandedTargetHeight
-            : closedMetrics.height + (hoverBounceActive ? 2 : 0)
+            : (isQuickDropActive
+                ? closedMetrics.baseHeight + QuickDropManager.panelHeight
+                : closedMetrics.height + (hoverBounceActive ? 2 : 0))
         let isFlushWithHardwareNotch = geometry.hasHardwareNotch
             && !isExpanded
+            && !isQuickDropActive
             && !hoverBounceActive
             && closedMetrics.width <= geometry.notchWidth + 2
         let topRadius: CGFloat = isExpanded ? 0 : preferences.closedTopCornerRadius
         let bottomRadius: CGFloat = isExpanded
             ? preferences.openCornerRadius
-            : (center.isPeekEffective(for: center.peek) ? max(preferences.closedBottomCornerRadius, 18) : preferences.closedBottomCornerRadius)
+            : (isQuickDropActive
+                ? max(preferences.closedBottomCornerRadius, 20)
+                : (center.isPeekEffective(for: center.peek) ? max(preferences.closedBottomCornerRadius, 18) : preferences.closedBottomCornerRadius))
         let earRadius: CGFloat = isExpanded
             ? NotchTheme.expandedEarRadius
             : (geometry.hasHardwareNotch ? preferences.closedTopCornerRadius : 0)
         let shapeWidth = currentWidth + earRadius * 2
         let shape = NotchShape(topCornerRadius: topRadius, bottomCornerRadius: bottomRadius, earRadius: earRadius)
-        let showsBubble = !isExpanded && closedMetrics.hasBubble && (center.secondary != nil || closedMetrics.hasAnimationBubble)
+        let showsBubble = !isExpanded && !isQuickDropActive && closedMetrics.hasBubble && (center.secondary != nil || closedMetrics.hasAnimationBubble)
         let tint = ambientTint(isExpanded: isExpanded)
         let morphAnimation = NotchTheme.motion(isExpanded ? NotchTheme.expand : NotchTheme.collapse, reduced: reduceMotion)
         let activityAnimation = NotchTheme.motion(NotchTheme.activity, reduced: reduceMotion)
@@ -86,6 +102,7 @@ struct NotchContainerView: View {
                 shapeWidth: shapeWidth,
                 shape: shape,
                 isFlushWithHardwareNotch: isFlushWithHardwareNotch,
+                isQuickDropActive: isQuickDropActive,
                 hoverBounceActive: hoverBounceActive,
                 ambientTint: tint
             )
@@ -120,23 +137,27 @@ struct NotchContainerView: View {
         }
         .animation(morphAnimation, value: isExpanded)
         .animation(activityAnimation, value: closedMetrics)
+        .animation(activityAnimation, value: isQuickDropActive)
         .animation(NotchTheme.motion(NotchTheme.islandBounce, reduced: reduceMotion), value: hoverBounceActive)
         .animation(NotchTheme.motion(NotchTheme.content, reduced: reduceMotion), value: expandedTargetHeight)
+        .animation(.easeInOut(duration: 0.45), value: dynamicArtworkTint)
     }
 
     @ViewBuilder
     private func notchBackground(
         shape: NotchShape,
         isFlushWithHardwareNotch: Bool,
+        isQuickDropActive: Bool,
         hoverBounceActive: Bool,
         ambientTint: Color
     ) -> some View {
         let shadowOpacity: Double = preferences.showNotchShadow && !isFlushWithHardwareNotch
-            ? (isExpanded ? 0.62 : (hoverBounceActive ? 0.44 : 0.32))
+            ? (isExpanded ? 0.62 : (isQuickDropActive ? 0.54 : (hoverBounceActive ? 0.44 : 0.32)))
             : 0
+        let usesGlassSurface = (isExpanded || isQuickDropActive) && !reduceTransparency
 
         ZStack {
-            if isExpanded && !reduceTransparency {
+            if usesGlassSurface {
                 // macOS 27 Liquid Glass dark obsidian backing: keeps true-black hardware notch blend
                 // at top while refracting desktop wallpaper subtly through the expanded card
                 shape
@@ -155,18 +176,18 @@ struct NotchContainerView: View {
                 shape.fill(NotchTheme.notchFill)
             }
 
-            if isExpanded {
+            if isExpanded || isQuickDropActive || dynamicArtworkTint != nil {
                 shape
                     .fill(
                         RadialGradient(
                             colors: [
-                                ambientTint.opacity(0.13),
-                                ambientTint.opacity(0.035),
+                                ambientTint.opacity(isExpanded ? 0.13 : 0.10),
+                                ambientTint.opacity(isExpanded ? 0.035 : 0.025),
                                 Color.clear
                             ],
                             center: .top,
                             startRadius: 10,
-                            endRadius: 260
+                            endRadius: isExpanded ? 260 : 120
                         )
                     )
                     .allowsHitTesting(false)
@@ -174,9 +195,9 @@ struct NotchContainerView: View {
         }
         .shadow(
             color: .black.opacity(shadowOpacity),
-            radius: isExpanded ? 26 : (hoverBounceActive ? 12 : 7),
+            radius: isExpanded ? 26 : (isQuickDropActive ? 18 : (hoverBounceActive ? 12 : 7)),
             x: 0,
-            y: isExpanded ? 14 : (hoverBounceActive ? 5 : 3)
+            y: isExpanded ? 14 : (isQuickDropActive ? 8 : (hoverBounceActive ? 5 : 3))
         )
     }
 
@@ -190,13 +211,17 @@ struct NotchContainerView: View {
         shapeWidth: CGFloat,
         shape: NotchShape,
         isFlushWithHardwareNotch: Bool,
+        isQuickDropActive: Bool,
         hoverBounceActive: Bool,
         ambientTint: Color
     ) -> some View {
-        ZStack(alignment: .top) {
+        let hasDynamicBorderTint = !isExpanded && !isQuickDropActive && dynamicArtworkTint != nil
+
+        return ZStack(alignment: .top) {
             notchBackground(
                 shape: shape,
                 isFlushWithHardwareNotch: isFlushWithHardwareNotch,
+                isQuickDropActive: isQuickDropActive,
                 hoverBounceActive: hoverBounceActive,
                 ambientTint: ambientTint
             )
@@ -214,25 +239,41 @@ struct NotchContainerView: View {
                     .frame(width: preferences.openNotchWidth, height: expandedTargetHeight, alignment: .top)
                     .transition(.expandedNotchMorph)
                 } else {
-                    ClosedNotchView(
-                        hasHardwareNotch: geometry.hasHardwareNotch,
-                        physicalNotchWidth: geometry.notchWidth,
-                        metrics: ClosedNotchMetrics(
-                            width: currentWidth,
-                            height: currentHeight,
-                            baseHeight: closedMetrics.baseHeight + (hoverBounceActive ? 2 : 0),
-                            bubbleDiameter: closedMetrics.bubbleDiameter,
-                            bubbleSpacing: closedMetrics.bubbleSpacing,
-                            hasAnimationBubble: closedMetrics.hasAnimationBubble,
-                            animationBubbleWidth: closedMetrics.animationBubbleWidth
-                        ),
-                        onTapPrimary: {
-                            openActivity(center.primary)
-                        },
-                        onTapSecondary: {
-                            openActivity(center.secondary ?? center.primary)
+                    VStack(spacing: 0) {
+                        ClosedNotchView(
+                            hasHardwareNotch: geometry.hasHardwareNotch,
+                            physicalNotchWidth: geometry.notchWidth,
+                            metrics: ClosedNotchMetrics(
+                                width: isQuickDropActive ? closedMetrics.width : currentWidth,
+                                height: isQuickDropActive ? closedMetrics.baseHeight : currentHeight,
+                                baseHeight: closedMetrics.baseHeight + (hoverBounceActive ? 2 : 0),
+                                bubbleDiameter: closedMetrics.bubbleDiameter,
+                                bubbleSpacing: closedMetrics.bubbleSpacing,
+                                hasAnimationBubble: closedMetrics.hasAnimationBubble,
+                                animationBubbleWidth: closedMetrics.animationBubbleWidth
+                            ),
+                            onTapPrimary: {
+                                openActivity(center.primary)
+                            },
+                            onTapSecondary: {
+                                openActivity(center.secondary ?? center.primary)
+                            },
+                            onOpenMirror: {
+                                openMirrorQuickly()
+                            }
+                        )
+                        .frame(
+                            width: isQuickDropActive ? closedMetrics.width : currentWidth,
+                            height: isQuickDropActive ? closedMetrics.baseHeight : currentHeight,
+                            alignment: .top
+                        )
+
+                        if isQuickDropActive {
+                            NotchQuickDropView()
+                                .frame(width: currentWidth, height: QuickDropManager.panelHeight)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
                         }
-                    )
+                    }
                     .frame(width: currentWidth, height: currentHeight, alignment: .top)
                     .transition(.closedNotchMorph)
                 }
@@ -244,15 +285,21 @@ struct NotchContainerView: View {
                 shape
                     .stroke(
                         LinearGradient(
-                            colors: [
-                                Color.white.opacity(isExpanded ? 0.28 : (hoverBounceActive ? 0.24 : 0.14)),
-                                ambientTint.opacity(isExpanded ? 0.20 : 0.08),
-                                Color.white.opacity(isExpanded ? 0.11 : 0.04)
-                            ],
+                            colors: hasDynamicBorderTint
+                                ? [
+                                    ambientTint.opacity(0.58),
+                                    ambientTint.opacity(0.30),
+                                    Color.white.opacity(0.08)
+                                ]
+                                : [
+                                    Color.white.opacity(isExpanded || isQuickDropActive ? 0.28 : (hoverBounceActive ? 0.24 : 0.14)),
+                                    ambientTint.opacity(isExpanded || isQuickDropActive ? 0.22 : 0.08),
+                                    Color.white.opacity(isExpanded || isQuickDropActive ? 0.11 : 0.04)
+                                ],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
-                        lineWidth: isExpanded ? 0.9 : 0.75
+                        lineWidth: isExpanded || isQuickDropActive ? 0.95 : (hasDynamicBorderTint ? 1.0 : 0.75)
                     )
                     .allowsHitTesting(false)
             }
@@ -262,13 +309,20 @@ struct NotchContainerView: View {
         .onHover { hovering in
             handleHover(hovering)
         }
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+        .onDrop(of: [.fileURL], isTargeted: $isClosedDropTargeted) { providers in
+            if !isExpanded && preferences.enableQuickDropZones {
+                return quickDrop.performDrop(providers: providers, zone: .shelf)
+            }
             guard preferences.enableShelfModule else { return false }
             withAnimation(NotchTheme.motion(NotchTheme.expand, reduced: reduceMotion)) {
                 preferences.selectTab(.shelf)
                 isExpanded = true
             }
             return ShelfManager.shared.handleDrop(providers: providers)
+        }
+        .onChange(of: isClosedDropTargeted) { _, targeted in
+            guard !isExpanded, preferences.enableQuickDropZones else { return }
+            quickDrop.setTargetActive(targeted)
         }
         .gesture(
             DragGesture(minimumDistance: 24)
@@ -387,9 +441,22 @@ struct NotchContainerView: View {
         }
     }
 
+    private func openMirrorQuickly() {
+        preferences.enableMirrorModule = true
+        preferences.selectTab(.mirror)
+        NotchHaptics.tap()
+        expand()
+    }
+
     private func openActivity(_ kind: LiveActivityKind?) {
         if case .timerFinished = center.peek {
             preferences.selectTab(.timer)
+        } else if case .taskCompleted(_, _, _, let fileURL) = center.peek {
+            center.dismissPeek()
+            if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+                NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+            }
+            return
         } else if case .quotaReset = center.peek {
             MainWindowController.shared.show(item: .aiQuota)
             return
@@ -485,7 +552,7 @@ struct NotchContainerView: View {
     }
 
     private func isMouseInExpandedCorridor(_ mouseLoc: NSPoint) -> Bool {
-        let screenFrame = screen.frame
+        let screenFrame = DisplayManager.shared.geometry(for: screenID, preferences: preferences).screenFrame
         let midX = screenFrame.midX
         let halfWidth = (preferences.openNotchWidth / 2) + 30
         let isHorizontalMatch = mouseLoc.x >= (midX - halfWidth) && mouseLoc.x <= (midX + halfWidth)

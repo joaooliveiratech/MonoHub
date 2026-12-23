@@ -4,12 +4,10 @@ import OSLog
 actor AnthropicAdminUsageService {
     static let shared = AnthropicAdminUsageService()
 
-    private let url = URL(string: "https://api.anthropic.com/v1/organizations/cost_report")!
-
     private init() {}
 
     func fetchUsage() async -> ProviderStatus {
-        guard let key = resolveKey() else {
+        guard let key = await resolveKey() else {
             return ProviderStatus(
                 provider: .anthropicApi,
                 state: .notFound("Admin Key Required"),
@@ -17,6 +15,15 @@ actor AnthropicAdminUsageService {
                 authSource: "Settings",
                 actionSuggestion: "Enter an ANTHROPIC_ADMIN_KEY in Settings."
             )
+        }
+
+        var components = URLComponents(string: "https://api.anthropic.com/v1/organizations/cost_report")!
+        components.queryItems = [
+            URLQueryItem(name: "starting_at", value: Self.startOfCurrentMonthRFC3339()),
+            URLQueryItem(name: "bucket_width", value: "1d")
+        ]
+        guard let url = components.url else {
+            return ProviderStatus(provider: .anthropicApi, state: .error("Invalid URL"), planName: "Console Admin")
         }
 
         var request = URLRequest.get(url, timeout: 10.0, userAgent: AppInfo.userAgent)
@@ -37,13 +44,19 @@ actor AnthropicAdminUsageService {
 
             guard http.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let results = json["data"] as? [[String: Any]] else {
+                  let buckets = json["data"] as? [[String: Any]] else {
                 return ProviderStatus(provider: .anthropicApi, state: .error("HTTP \(http.statusCode)"), planName: "Console Admin")
             }
 
             var monthSpend: Double = 0.0
-            for item in results {
-                if let amount = (item["amount"] as? NSNumber)?.doubleValue {
+            for bucket in buckets {
+                if let results = bucket["results"] as? [[String: Any]] {
+                    for line in results {
+                        if let amount = FlexibleNumber.double(line["amount"]) {
+                            monthSpend += amount
+                        }
+                    }
+                } else if let amount = FlexibleNumber.double(bucket["amount"]) {
                     monthSpend += amount
                 }
             }
@@ -67,11 +80,23 @@ actor AnthropicAdminUsageService {
         }
     }
 
-    private func resolveKey() -> String? {
-        if let env = ProcessInfo.processInfo.environment["ANTHROPIC_ADMIN_KEY"], !env.isEmpty {
+    private func resolveKey() async -> String? {
+        let stored = await CredentialStore.shared.apiKey(for: .anthropicApi)
+        if !stored.isEmpty {
+            return stored
+        }
+        if let env = ProcessInfo.processInfo.environment["ANTHROPIC_ADMIN_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !env.isEmpty {
             return env
         }
-        return Keychain.read(service: "com.joaooliveiratech.monohub.anthropicApi", account: "default")?.secret
-            ?? Keychain.read(service: "com.joaooliveiratech.monohub.anthropic_api", account: "default")?.secret
+        return Keychain.read(service: "com.joaooliveiratech.monohub.anthropic_api")?.secret
+    }
+
+    private nonisolated static func startOfCurrentMonthRFC3339(now: Date = Date()) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let comps = calendar.dateComponents([.year, .month], from: now)
+        let start = calendar.date(from: comps) ?? now
+        return start.formatted(.iso8601)
     }
 }

@@ -26,10 +26,11 @@ final class UninstallerModel {
         remnants.filter { remnantSelection.contains($0.id) }
     }
 
-    func filteredApps(searchText: String, runningOnly: Bool) -> [AppItem] {
+    func filteredApps(searchText: String, runningOnly: Bool, hideSystemApps: Bool = true) -> [AppItem] {
         let query = searchText.trimmingCharacters(in: .whitespaces)
         return apps.filter { app in
             (!runningOnly || app.isRunning)
+                && (!hideSystemApps || (!app.isSystemApp && !app.isProtected))
                 && (query.isEmpty
                     || app.name.localizedCaseInsensitiveContains(query)
                     || app.bundleIdentifier.localizedCaseInsensitiveContains(query))
@@ -160,9 +161,9 @@ final class UninstallerModel {
 }
 
 struct UninstallerView: View {
+    @Bindable private var prefs = CleanupPreferences.shared
     @State private var model = UninstallerModel()
     @State private var searchText = ""
-    @State private var runningOnly = false
     @State private var reloadToken = 0
 
     init() {}
@@ -176,7 +177,13 @@ struct UninstallerView: View {
         }
         .toolbar {
             ToolbarItem {
-                Toggle(isOn: $runningOnly) {
+                Toggle(isOn: $prefs.uninstallerHideSystemApps) {
+                    Label(localized("User apps only"), systemImage: "app.badge.checkmark")
+                }
+                .help(localized("Hide protected macOS system applications"))
+            }
+            ToolbarItem {
+                Toggle(isOn: $prefs.uninstallerRunningOnly) {
                     Label(localized("Running only"), systemImage: "bolt.circle")
                 }
                 .help(localized("Show running applications only"))
@@ -229,7 +236,16 @@ struct UninstallerView: View {
     }
 
     private var appList: some View {
-        let visible = model.filteredApps(searchText: searchText, runningOnly: runningOnly)
+        let visible = model.filteredApps(
+            searchText: searchText,
+            runningOnly: prefs.uninstallerRunningOnly,
+            hideSystemApps: prefs.uninstallerHideSystemApps
+        )
+        let baseCount = model.filteredApps(
+            searchText: "",
+            runningOnly: false,
+            hideSystemApps: prefs.uninstallerHideSystemApps
+        ).count
         return List(visible, selection: $model.selectedAppID) { app in
             AppRow(app: app, size: model.bundleSizes[app.id])
                 .tag(app.id)
@@ -243,9 +259,10 @@ struct UninstallerView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Text(localized("%d of %d applications", visible.count, model.apps.count))
+            Text(localized("%d of %d applications", visible.count, baseCount))
                 .font(.caption)
                 .monospacedDigit()
+                .contentTransition(.numericText())
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)

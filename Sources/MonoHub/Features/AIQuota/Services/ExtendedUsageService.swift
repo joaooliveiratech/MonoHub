@@ -38,7 +38,7 @@ actor ExtendedUsageService {
     }
 
     private func fetchNous() async -> ProviderStatus {
-        guard let key = resolveKey(service: "nous", envVar: "NOUS_API_KEY") else {
+        guard let key = await resolveKey(service: "nous", envVar: "NOUS_API_KEY") else {
             return notFound(provider: .nous, message: "NOUS_API_KEY Required")
         }
         let url = URL(string: "https://portal.nousresearch.com/api/oauth/account")!
@@ -62,7 +62,7 @@ actor ExtendedUsageService {
 
     private func fetchSuperGrok() async -> ProviderStatus {
         let authURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".grok/auth.json")
-        var token = resolveKey(service: "supergrok", envVar: "GROK_AUTH_TOKEN")
+        var token = await resolveKey(service: "supergrok", envVar: "GROK_AUTH_TOKEN")
         if token == nil, let data = try? Data(contentsOf: authURL),
            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             token = json["access_token"] as? String ?? json["token"] as? String
@@ -103,7 +103,7 @@ actor ExtendedUsageService {
     }
 
     private func fetchDeepInfra() async -> ProviderStatus {
-        guard let key = resolveKey(service: "deepinfra", envVar: "DEEPINFRA_API_KEY") else {
+        guard let key = await resolveKey(service: "deepinfra", envVar: "DEEPINFRA_API_KEY") else {
             return notFound(provider: .deepinfra, message: "DEEPINFRA_API_KEY Required")
         }
         let url = URL(string: "https://api.deepinfra.com/payment/checklist")!
@@ -122,7 +122,7 @@ actor ExtendedUsageService {
     }
 
     private func fetchMiniMax() async -> ProviderStatus {
-        guard let key = resolveKey(service: "minimax", envVar: "MINIMAX_API_KEY") else {
+        guard let key = await resolveKey(service: "minimax", envVar: "MINIMAX_API_KEY") else {
             return notFound(provider: .minimax, message: "MINIMAX_API_KEY Required")
         }
         let url = URL(string: "https://api.minimax.io/v1/token_plan/remains")!
@@ -144,7 +144,7 @@ actor ExtendedUsageService {
     }
 
     private func fetchOllama() async -> ProviderStatus {
-        guard let key = resolveKey(service: "ollama", envVar: "OLLAMA_API_KEY") else {
+        guard let key = await resolveKey(service: "ollama", envVar: "OLLAMA_API_KEY") else {
             return notFound(provider: .ollama, message: "OLLAMA_API_KEY Required")
         }
         let url = URL(string: "https://ollama.com/api/usage")!
@@ -169,7 +169,7 @@ actor ExtendedUsageService {
     }
 
     private func fetchKilo() async -> ProviderStatus {
-        guard let key = resolveKey(service: "kilo", envVar: "KILO_API_KEY") else {
+        guard let key = await resolveKey(service: "kilo", envVar: "KILO_API_KEY") else {
             return notFound(provider: .kilo, message: "KILO_API_KEY Required")
         }
         let url = URL(string: "https://api.kilo.ai/api/profile/balance")!
@@ -188,7 +188,7 @@ actor ExtendedUsageService {
     }
 
     private func fetchNovita() async -> ProviderStatus {
-        guard let key = resolveKey(service: "novita", envVar: "NOVITA_API_KEY") else {
+        guard let key = await resolveKey(service: "novita", envVar: "NOVITA_API_KEY") else {
             return notFound(provider: .novita, message: "NOVITA_API_KEY Required")
         }
         let url = URL(string: "https://api.novita.ai/openapi/v1/billing/balance/detail")!
@@ -207,7 +207,7 @@ actor ExtendedUsageService {
     }
 
     private func fetchMoonshot() async -> ProviderStatus {
-        guard let key = resolveKey(service: "moonshot", envVar: "MOONSHOT_API_KEY") else {
+        guard let key = await resolveKey(service: "moonshot", envVar: "MOONSHOT_API_KEY") else {
             return notFound(provider: .moonshot, message: "MOONSHOT_API_KEY Required")
         }
         let url = URL(string: "https://api.moonshot.ai/v1/users/me/balance")!
@@ -226,7 +226,7 @@ actor ExtendedUsageService {
     }
 
     private func fetchOrcaRouter() async -> ProviderStatus {
-        guard let key = resolveKey(service: "orcarouter", envVar: "ORCAROUTER_API_KEY") else {
+        guard let key = await resolveKey(service: "orcarouter", envVar: "ORCAROUTER_API_KEY") else {
             return notFound(provider: .orcarouter, message: "ORCAROUTER_API_KEY Required")
         }
         let url = URL(string: "https://api.orcarouter.ai/v1/dashboard/billing/subscription")!
@@ -261,8 +261,11 @@ actor ExtendedUsageService {
     }
 
     private func fetchOpenCodeGo() async -> ProviderStatus {
-        guard let key = resolveKey(service: "opencodeGo", envVar: "OPENCODE_GO_API_KEY")
-            ?? resolveKey(service: "opencode-go", envVar: "OPENCODE_GO_API_KEY") else {
+        let primaryKey = await resolveKey(service: "opencodeGo", envVar: "OPENCODE_GO_API_KEY")
+        let fallbackKey: String? = primaryKey == nil
+            ? await resolveKey(service: "opencode-go", envVar: "OPENCODE_GO_API_KEY")
+            : nil
+        guard let key = primaryKey ?? fallbackKey else {
             return notFound(provider: .opencodeGo, message: "OPENCODE_GO_API_KEY Required")
         }
         let url = URL(string: "https://opencode.ai/zen/go/v1/usage")!
@@ -273,9 +276,10 @@ actor ExtendedUsageService {
         if let pct = (json["percent"] as? NSNumber)?.doubleValue {
             windows.append(QuotaWindow(name: "Quota Pool", usedPercent: pct))
         }
+        let peak = windows.map(\.effectiveUsedPercent).max() ?? 0.0
         return ProviderStatus(
             provider: .opencodeGo,
-            state: .healthy,
+            state: ProviderStatus.nearLimitState(peak: peak),
             planName: "OpenCode Go",
             authSource: "API Key",
             windows: windows,
@@ -322,10 +326,17 @@ actor ExtendedUsageService {
         ProviderStatus(provider: provider, state: .error("Network / Schema Error"), planName: provider.displayName)
     }
 
-    private func resolveKey(service: String, envVar: String) -> String? {
-        if let env = ProcessInfo.processInfo.environment[envVar], !env.isEmpty {
+    private func resolveKey(service: String, envVar: String) async -> String? {
+        if let provider = ProviderType.allCases.first(where: { $0.id == service }) {
+            let stored = await CredentialStore.shared.apiKey(for: provider)
+            if !stored.isEmpty {
+                return stored
+            }
+        }
+        if let env = ProcessInfo.processInfo.environment[envVar]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !env.isEmpty {
             return env
         }
-        return Keychain.read(service: "com.joaooliveiratech.monohub.\(service)", account: "default")?.secret
+        return Keychain.read(service: "com.joaooliveiratech.monohub.\(service)")?.secret
     }
 }

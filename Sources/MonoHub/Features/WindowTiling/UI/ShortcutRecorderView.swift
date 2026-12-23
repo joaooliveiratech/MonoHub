@@ -37,8 +37,14 @@ final class ShortcutRecordingSession {
     }
 
     func assign(_ shortcut: ShortcutKey?, to action: WindowAction) {
-        let displaced = TilePreferencesManager.shared.setShortcut(shortcut, for: action)
-        notice = displaced.map { localized("%@ was removed from “%@”.", shortcut?.displayString ?? "", $0.displayName) }
+        let partners = TilePreferencesManager.shared.setShortcut(shortcut, for: action)
+        if let shortcut, !partners.isEmpty {
+            let group = TilePreferencesManager.shared.actions(using: shortcut)
+            let names = group.map(\.displayName).joined(separator: " ↔ ")
+            notice = localized("%@ cycles between: %@.", shortcut.displayString, names)
+        } else {
+            notice = nil
+        }
     }
 
     private func begin(_ action: WindowAction) {
@@ -82,6 +88,7 @@ final class ShortcutRecordingSession {
 struct ShortcutRecorderView: View {
     let action: WindowAction
     let shortcut: ShortcutKey?
+    var isShared: Bool = false
 
     private var session: ShortcutRecordingSession { .shared }
     private var isRecording: Bool { session.activeAction == action }
@@ -89,10 +96,16 @@ struct ShortcutRecorderView: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
+            if isShared && !isRecording && shortcut != nil {
+                Image(systemName: "arrow.trianglehead.2.clockwise")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.indigo)
+            }
+
             Text(label)
-                .font(.callout.monospaced().weight(isRecording ? .semibold : .regular))
-                .foregroundStyle(isRecording || shortcut == nil ? .secondary : .primary)
+                .font(.callout.monospaced().weight(isRecording ? .semibold : (isShared ? .medium : .regular)))
+                .foregroundStyle(isRecording || shortcut == nil ? .secondary : (isShared ? .primary : .primary))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
 
@@ -108,24 +121,15 @@ struct ShortcutRecorderView: View {
                 .help(localized("Clear Shortcut"))
             }
         }
-        .padding(.horizontal, 9)
-        .frame(width: 142, height: 27)
-        .background(
-            isRecording
-                ? AnyShapeStyle(Color.accentColor.opacity(0.18))
-                : AnyShapeStyle(Color.primary.opacity(isHovered ? 0.08 : 0.05)),
-            in: Capsule(style: .continuous)
-        )
+        .padding(.horizontal, 10)
+        .frame(width: 152, height: 27)
+        .background(backgroundStyle, in: Capsule(style: .continuous))
         .overlay {
             Capsule(style: .continuous)
-                .strokeBorder(
-                    isRecording
-                        ? Color.accentColor
-                        : Color.primary.opacity(isHovered ? 0.18 : 0.1),
-                    lineWidth: isRecording ? 1.5 : 0.75
-                )
+                .strokeBorder(borderColor, lineWidth: isRecording ? 1.5 : (isShared ? 1.0 : 0.75))
         }
         .animation(.snappy(duration: 0.14, extraBounce: 0), value: isRecording)
+        .animation(.snappy(duration: 0.14, extraBounce: 0), value: isShared)
         .contentShape(Capsule())
         .onTapGesture {
             session.toggle(action)
@@ -139,6 +143,26 @@ struct ShortcutRecorderView: View {
             session.toggle(action)
         }
         .help(isRecording ? localized("Press key combination. Press Esc to cancel or Delete to clear.") : localized("Click to record a new shortcut"))
+    }
+
+    private var backgroundStyle: AnyShapeStyle {
+        if isRecording {
+            return AnyShapeStyle(Color.accentColor.opacity(0.18))
+        }
+        if isShared && shortcut != nil {
+            return AnyShapeStyle(Color.indigo.opacity(isHovered ? 0.16 : 0.10))
+        }
+        return AnyShapeStyle(Color.primary.opacity(isHovered ? 0.08 : 0.045))
+    }
+
+    private var borderColor: Color {
+        if isRecording {
+            return Color.accentColor
+        }
+        if isShared && shortcut != nil {
+            return Color.indigo.opacity(isHovered ? 0.55 : 0.34)
+        }
+        return Color.primary.opacity(isHovered ? 0.18 : 0.10)
     }
 
     private var label: String {

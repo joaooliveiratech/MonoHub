@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ImageIO
 import Observation
+import SwiftUI
 
 nonisolated struct NowPlayingSnapshot: Sendable, Equatable {
     var title: String
@@ -305,6 +306,20 @@ actor MediaScriptRunner {
     return missing value
     """
 
+    private static let musicLyricsScript = """
+    if application id "com.apple.Music" is running then
+        tell application id "com.apple.Music"
+            try
+                set lyr to lyrics of current track
+                if lyr is not missing value then
+                    return lyr as text
+                end if
+            end try
+        end tell
+    end if
+    return ""
+    """
+
     private static let spotifyStateScript = """
     if application id "com.spotify.client" is running then
         tell application id "com.spotify.client"
@@ -353,6 +368,12 @@ actor MediaScriptRunner {
         return data.isEmpty ? nil : data
     }
 
+    func musicLyrics() -> String? {
+        guard let text = run(Self.musicLyricsScript)?.stringValue else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     func perform(_ command: String, onBundleID bundleID: String) {
         let source = """
         if application id "\(bundleID)" is running then
@@ -391,14 +412,20 @@ final class MediaPlaybackManager {
     private(set) var currentTrack: MusicTrack = .empty
     private(set) var isAvailable: Bool = false
     private(set) var artwork: NSImage?
+    private(set) var artworkDominantColor: Color?
+    private(set) var currentLyrics: ParsedLyrics?
     private(set) var elapsedSampledAt: Date = .distantPast
 
     @ObservationIgnored private(set) var isRunning = false
     @ObservationIgnored private var observerTokens: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
+    @ObservationIgnored private var lyricsTask: Task<Void, Never>?
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var artworkCache: [String: NSImage] = [:]
+    @ObservationIgnored private var dominantColorCache: [String: Color] = [:]
+    @ObservationIgnored private var lyricsCache: [String: ParsedLyrics] = [:]
+    @ObservationIgnored private var lyricsMisses: Set<String> = []
     @ObservationIgnored private var artworkCacheOrder: [String] = []
     @ObservationIgnored private var artworkMisses: Set<String> = []
     @ObservationIgnored private var activeClientBundleID: String?
@@ -427,9 +454,14 @@ final class MediaPlaybackManager {
         refreshTask = nil
         artworkTask?.cancel()
         artworkTask = nil
+        lyricsTask?.cancel()
+        lyricsTask = nil
         refreshGeneration += 1
         resetToEmpty()
         artworkCache.removeAll()
+        dominantColorCache.removeAll()
+        lyricsCache.removeAll()
+        lyricsMisses.removeAll()
         artworkCacheOrder.removeAll()
         artworkMisses.removeAll()
         Task { await MediaScriptRunner.shared.clearCache() }
@@ -456,6 +488,11 @@ final class MediaPlaybackManager {
         let duration = currentTrack.duration
         guard duration > 0 else { return 0 }
         return min(max(elapsed(at: date) / duration, 0), 1)
+    }
+
+    func currentLyricLine(at date: Date = Date()) -> String? {
+        guard let currentLyrics, !currentLyrics.isEmpty else { return nil }
+        return currentLyrics.line(at: elapsed(at: date), duration: currentTrack.duration)
     }
 
     private func installObservers() {
@@ -588,6 +625,7 @@ final class MediaPlaybackManager {
 
         let key = Self.artworkKey(title: track.title, artist: track.artist)
         updateArtwork(for: key, rawData: snapshot.artworkData, playerType: playerType)
+        updateLyrics(for: key, title: track.title, artist: track.artist, playerType: playerType)
 
         elapsedSampledAt = Date()
         if track != currentTrack {
@@ -631,6 +669,12 @@ final class MediaPlaybackManager {
         if artwork != nil {
             artwork = nil
         }
+        if artworkDominantColor != nil {
+            artworkDominantColor = nil
+        }
+        if currentLyrics != nil {
+            currentLyrics = nil
+        }
         activeClientPID = nil
         activeClientBundleID = nil
     }
@@ -641,61 +685,117 @@ final class MediaPlaybackManager {
 
     private func updateArtwork(for key: String, rawData: Data?, playerType: MusicPlayerType) {
         if let cached = artworkCache[key] {
-            setArtwork(cached)
+            setArtwork(cached, dominantColor: dominantColorCache[key])
             return
         }
         if let rawData {
             artworkTask?.cancel()
             artworkTask = Task { [weak self] in
-                let decoded = await Self.decodeDownsampledImage(rawData)
+                let decoded = await Self.decodeDownsampledImageAndColor(rawData)
                 guard !Task.isCancelled, let self, self.isRunning else { return }
-                guard let image = decoded else {
-                    self.setArtwork(nil)
+                guard let (image, rgb) = decoded else {
+                    self.setArtwork(nil, dominantColor: nil)
                     return
                 }
-                self.cacheArtwork(image, for: key)
+                let color = rgb?.swiftUIColor
+                self.cacheArtwork(image, dominantColor: color, for: key)
                 if Self.artworkKey(title: self.currentTrack.title, artist: self.currentTrack.artist) == key {
-                    self.setArtwork(image)
+                    self.setArtwork(image, dominantColor: color)
                 }
             }
             return
         }
-        setArtwork(nil)
+        setArtwork(nil, dominantColor: nil)
         guard playerType == .appleMusic, !artworkMisses.contains(key) else { return }
         artworkTask?.cancel()
         artworkTask = Task { [weak self] in
             let data = await MediaScriptRunner.shared.musicArtwork()
             guard !Task.isCancelled, let self, self.isRunning else { return }
-            guard let data, let image = await Self.decodeDownsampledImage(data) else {
+            guard let data, let (image, rgb) = await Self.decodeDownsampledImageAndColor(data) else {
                 self.artworkMisses.insert(key)
                 return
             }
-            self.cacheArtwork(image, for: key)
+            let color = rgb?.swiftUIColor
+            self.cacheArtwork(image, dominantColor: color, for: key)
             if Self.artworkKey(title: self.currentTrack.title, artist: self.currentTrack.artist) == key {
-                self.setArtwork(image)
+                self.setArtwork(image, dominantColor: color)
             }
         }
     }
 
-    private func setArtwork(_ image: NSImage?) {
-        if artwork !== image {
-            artwork = image
+    private func updateLyrics(for key: String, title: String, artist: String, playerType: MusicPlayerType) {
+        guard NotchPreferences.shared.musicShowLyricsInPeek else {
+            if currentLyrics != nil { currentLyrics = nil }
+            return
+        }
+        if let cached = lyricsCache[key] {
+            if currentLyrics != cached { currentLyrics = cached }
+            return
+        }
+        if lyricsMisses.contains(key) {
+            if currentLyrics != nil { currentLyrics = nil }
+            return
+        }
+        lyricsTask?.cancel()
+        lyricsTask = Task { [weak self] in
+            let parsed = await Self.loadOfflineLyrics(title: title, artist: artist, playerType: playerType)
+            guard !Task.isCancelled, let self, self.isRunning else { return }
+            if let parsed, !parsed.isEmpty {
+                self.lyricsCache[key] = parsed
+                if Self.artworkKey(title: self.currentTrack.title, artist: self.currentTrack.artist) == key {
+                    self.currentLyrics = parsed
+                }
+            } else {
+                self.lyricsMisses.insert(key)
+                if Self.artworkKey(title: self.currentTrack.title, artist: self.currentTrack.artist) == key {
+                    self.currentLyrics = nil
+                }
+            }
         }
     }
 
-    private func cacheArtwork(_ image: NSImage, for key: String) {
+    nonisolated private static func loadOfflineLyrics(title: String, artist: String, playerType: MusicPlayerType) async -> ParsedLyrics? {
+        if let lrc = MusicLyricsParser.loadLocalLRC(title: title, artist: artist) {
+            let parsed = MusicLyricsParser.parse(lrc)
+            if !parsed.isEmpty { return parsed }
+        }
+        if playerType == .appleMusic, let raw = await MediaScriptRunner.shared.musicLyrics() {
+            let parsed = MusicLyricsParser.parse(raw)
+            if !parsed.isEmpty { return parsed }
+        }
+        return nil
+    }
+
+    private func setArtwork(_ image: NSImage?, dominantColor: Color?) {
+        if artwork !== image {
+            artwork = image
+        }
+        if artworkDominantColor != dominantColor {
+            artworkDominantColor = dominantColor
+        }
+    }
+
+    private func cacheArtwork(_ image: NSImage, dominantColor: Color?, for key: String) {
         artworkCache[key] = image
+        if let dominantColor {
+            dominantColorCache[key] = dominantColor
+        } else {
+            dominantColorCache.removeValue(forKey: key)
+        }
         artworkCacheOrder.removeAll { $0 == key }
         artworkCacheOrder.append(key)
         while artworkCacheOrder.count > Self.artworkCacheLimit {
             let evicted = artworkCacheOrder.removeFirst()
             artworkCache.removeValue(forKey: evicted)
+            dominantColorCache.removeValue(forKey: evicted)
         }
     }
 
     @concurrent
-    nonisolated private static func decodeDownsampledImage(_ rawData: Data) async -> NSImage? {
-        decodeImage(rawData)
+    nonisolated private static func decodeDownsampledImageAndColor(_ rawData: Data) async -> (NSImage, DominantRGB?)? {
+        guard let image = decodeImage(rawData) else { return nil }
+        let rgb = ArtworkColorExtractor.extractDominantRGB(from: image)
+        return (image, rgb)
     }
 
     nonisolated static func decodeImage(_ rawData: Data) -> NSImage? {

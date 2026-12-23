@@ -16,6 +16,20 @@ private struct SwitcherGlassPanelModifier: ViewModifier {
             content
                 .clipShape(shape)
                 .glassEffect(.regular, in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.28),
+                                Color.white.opacity(0.08),
+                                Color.primary.opacity(0.06)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+                )
         }
     }
 }
@@ -63,6 +77,7 @@ private struct SwitcherSelectionCardModifier: ViewModifier {
 
     let isSelected: Bool
     let isHovered: Bool
+    let isActiveWindow: Bool
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: SwitcherMetrics.cardCornerRadius, style: .continuous)
@@ -74,8 +89,8 @@ private struct SwitcherSelectionCardModifier: ViewModifier {
                         shape.fill(
                             LinearGradient(
                                 colors: [
-                                    accent.opacity(0.26),
-                                    accent.opacity(0.12)
+                                    accent.opacity(0.20),
+                                    accent.opacity(0.09)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
@@ -85,13 +100,15 @@ private struct SwitcherSelectionCardModifier: ViewModifier {
                         shape.fill(
                             LinearGradient(
                                 colors: [
-                                    Color.primary.opacity(0.09),
+                                    Color.primary.opacity(0.085),
                                     Color.primary.opacity(0.04)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
+                    } else {
+                        shape.fill(Color.primary.opacity(0.025))
                     }
                 }
             )
@@ -100,20 +117,20 @@ private struct SwitcherSelectionCardModifier: ViewModifier {
                     isSelected
                         ? AnyShapeStyle(
                             LinearGradient(
-                                colors: [accent, accent.opacity(0.65)],
+                                colors: [accent, accent.opacity(0.70)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                         : AnyShapeStyle(
-                            Color.primary.opacity(isHovered ? 0.14 : 0)
+                            Color.primary.opacity(isHovered ? 0.16 : (isActiveWindow ? 0.14 : 0.05))
                         ),
-                    lineWidth: isSelected ? 2.2 : 0.75
+                    lineWidth: isSelected ? 2.0 : 0.75
                 )
             )
-            .shadow(color: isSelected ? accent.opacity(0.22) : .clear, radius: 10, y: 3)
-            .scaleEffect(isSelected ? 1.012 : (isHovered ? 1.005 : 1.0))
-            .monoAnimation(.snappy(duration: 0.15, extraBounce: 0), value: isSelected, enabled: !reduceMotion)
+            .shadow(color: isSelected ? accent.opacity(0.20) : .clear, radius: 9, y: 2)
+            .scaleEffect(isSelected ? 1.01 : (isHovered ? 1.004 : 1.0))
+            .monoAnimation(.snappy(duration: 0.14, extraBounce: 0), value: isSelected, enabled: !reduceMotion)
             .monoAnimation(.easeOut(duration: 0.12), value: isHovered, enabled: !reduceMotion)
     }
 }
@@ -139,8 +156,8 @@ extension View {
         modifier(SwitcherFieldBackgroundModifier(isFocused: isFocused))
     }
 
-    func switcherSelectionCard(isSelected: Bool, isHovered: Bool) -> some View {
-        modifier(SwitcherSelectionCardModifier(isSelected: isSelected, isHovered: isHovered))
+    func switcherSelectionCard(isSelected: Bool, isHovered: Bool, isActiveWindow: Bool = false) -> some View {
+        modifier(SwitcherSelectionCardModifier(isSelected: isSelected, isHovered: isHovered, isActiveWindow: isActiveWindow))
     }
 
     func switcherSheetChrome(size: CGSize, isFloating: Bool) -> some View {

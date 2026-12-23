@@ -28,7 +28,7 @@ nonisolated enum SwitcherMetrics {
     static let headerControlHeight: CGFloat = 32
     static let headerHeight: CGFloat = 14 + headerControlHeight + 8
     static let bannerHeight: CGFloat = 46
-    static let footerHeight: CGFloat = 36
+    static let footerHeight: CGFloat = 41
 
     static let screenMargin: CGFloat = 40
     static let minPanelWidth: CGFloat = 640

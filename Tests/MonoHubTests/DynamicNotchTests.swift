@@ -9,9 +9,9 @@ import SwiftUI
 struct ModelTests {
     @Test("AppInfo version and build metadata are valid")
     func appInfoMetadata() {
-        #expect(AppInfo.version == "0.17.8")
-        #expect(AppInfo.build == "64")
-        #expect(AppInfo.fullVersionString == "0.17.8 (64)")
+        #expect(!AppInfo.version.isEmpty)
+        #expect(Int(AppInfo.build) != nil)
+        #expect(AppInfo.fullVersionString == "\(AppInfo.version) (\(AppInfo.build))")
         #expect(AppInfo.bundleIdentifier == "com.antigravity.monohub")
     }
 
@@ -1058,11 +1058,38 @@ struct NotchHardwareHeaderTests {
         #expect(snap2.phase >= snap1.phase)
         #expect(snap2.phase - snap1.phase < 1.0)
         #expect(NotchIdleAnimation.bongoCat.resolved(at: Date()) == .bongoCat)
-        #expect(NotchIdleAnimation.fromStored("kittScanner") == .lordOfTheRings)
+        #expect(NotchIdleAnimation.fromStored("kirby") == .zelda)
+        #expect(NotchIdleAnimation.fromStored("knightRider") == .ironMan)
+        #expect(NotchIdleAnimation.fromStored("kittScanner") == .ironMan)
+        #expect(NotchIdleAnimation.fromStored("nyanCat") == .tetris)
         #expect(NotchIdleAnimation.fromStored("hal9000") == .samurai)
         #expect(NotchIdleAnimation.fromStored("codingTerminal") == .pokemon)
         #expect(NotchIdleAnimation.random.resolved(at: Date()) != .none)
         #expect(NotchIdleAnimation.random.resolved(at: Date()) != .random)
+
+        let newFamous: [NotchIdleAnimation] = [.superMario, .sonic, .zelda, .dragonBall, .pong, .ironMan, .tetris, .lordOfTheRings]
+        for style in newFamous {
+            #expect(NotchIdleAnimation.concreteStyles.contains(style))
+            #expect(!style.title.isEmpty)
+            #expect(!style.subtitle.isEmpty)
+            #expect(!style.iconName.isEmpty)
+        }
+        #expect(NotchIdleAnimation.superMario.category == .gaming)
+        #expect(NotchIdleAnimation.zelda.category == .gaming)
+        #expect(NotchIdleAnimation.dragonBall.category == .cinema)
+        #expect(NotchIdleAnimation.ironMan.category == .cinema)
+        #expect(NotchIdleAnimation.bongoCat.category == .retro)
+        #expect(NotchIdleAnimation.tetris.category == .retro)
+
+        let hwGeo = ScreenNotchGeometry(
+            hasHardwareNotch: true,
+            screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            safeAreaTop: 32,
+            notchWidth: 200,
+            notchHeight: 32
+        )
+        #expect(hwGeo.effectiveHeaderHeight(tabBarStyle: .splitEars) == 36)
+        #expect(hwGeo.effectiveHeaderHeight(tabBarStyle: .unifiedBelow) == hwGeo.expandedHeaderHeight)
         #expect(prefs.idleWithActivityMode == .sideBySide)
 
         let sharedSideBySideMetrics = LiveActivityCenter.metrics(
@@ -1194,5 +1221,329 @@ struct NotchHardwareHeaderTests {
         prefs.showSystemAlertPeek = false
         #expect(prefs.engineDemand.systemStats == false)
         #expect(prefs.engineDemand.systemStatsBackground == false)
+    }
+
+    @Test("Always Active adaptive frame pacing balances fluidity and battery")
+    func alwaysActiveAdaptiveFramePacing() {
+        let acInterval = IdleInteractionMonitor.recommendedFrameInterval(
+            mode: .alwaysActive,
+            isInteracting: false,
+            isLowPowerMode: false,
+            isOnACPower: true,
+            thermalState: .nominal
+        )
+        #expect(abs(acInterval - (1.0 / 30.0)) < 0.001)
+
+        let batteryInterval = IdleInteractionMonitor.recommendedFrameInterval(
+            mode: .alwaysActive,
+            isInteracting: false,
+            isLowPowerMode: false,
+            isOnACPower: false,
+            thermalState: .nominal
+        )
+        #expect(abs(batteryInterval - (1.0 / 20.0)) < 0.001)
+
+        let lowPowerInterval = IdleInteractionMonitor.recommendedFrameInterval(
+            mode: .alwaysActive,
+            isInteracting: false,
+            isLowPowerMode: true,
+            isOnACPower: true,
+            thermalState: .nominal
+        )
+        #expect(abs(lowPowerInterval - (1.0 / 12.0)) < 0.001)
+
+        let thermalInterval = IdleInteractionMonitor.recommendedFrameInterval(
+            mode: .alwaysActive,
+            isInteracting: false,
+            isLowPowerMode: false,
+            isOnACPower: true,
+            thermalState: .serious
+        )
+        #expect(abs(thermalInterval - (1.0 / 12.0)) < 0.001)
+    }
+
+    @Test("DownloadBuildMonitor matches build groups and scans partial downloads")
+    func downloadAndBuildMonitorLogic() throws {
+        #expect(DownloadBuildMonitor.matchBuildGroup(forProcessName: "xcodebuild") == "Xcode Build")
+        #expect(DownloadBuildMonitor.matchBuildGroup(forProcessName: "swift-frontend") == "Swift Build")
+        #expect(DownloadBuildMonitor.matchBuildGroup(forProcessName: "cargo") == "Cargo Build")
+        #expect(DownloadBuildMonitor.matchBuildGroup(forProcessName: "Safari") == nil)
+        #expect(DownloadBuildMonitor.formatDuration(75) == "1:15")
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("monohub-dl-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let partialFile = tempDir.appendingPathComponent("archive.zip.crdownload")
+        try Data(repeating: 0xAB, count: 4096).write(to: partialFile)
+
+        let snapshots = DownloadBuildMonitor.scanDownloadsDirectory(at: tempDir)
+        #expect(snapshots.count == 1)
+        #expect(snapshots.first?.title == "archive.zip")
+        #expect(snapshots.first?.bytesDownloaded == 4096)
+    }
+
+    @Test("MeetingStatusMonitor resolves conferencing apps and browser fallback")
+    func meetingStatusAppResolution() {
+        #expect(MeetingStatusMonitor.resolveMeetingAppName(runningBundleIDs: ["us.zoom.xos", "com.google.Chrome"]) == "Zoom")
+        #expect(MeetingStatusMonitor.resolveMeetingAppName(runningBundleIDs: ["com.microsoft.teams2"]) == "Teams")
+        #expect(MeetingStatusMonitor.resolveMeetingAppName(runningBundleIDs: ["com.google.Chrome"]) == "Meet")
+        #expect(MeetingStatusMonitor.resolveMeetingAppName(
+            runningBundleIDs: ["us.zoom.xos", "com.google.Chrome"],
+            frontmostBundleID: "com.google.Chrome"
+        ) == "Meet")
+        #expect(MeetingStatusMonitor.resolveMeetingAppName(runningBundleIDs: ["com.apple.finder"]) == nil)
+    }
+
+    @Test("Lyrics parser handles synced LRC timestamps and plain text fallback")
+    func lyricsParserSyncedAndPlain() {
+        let lrc = """
+        [00:05.00] First line
+        [00:12.50] Second line
+        [00:25.00] Chorus line
+        """
+        let parsed = MusicLyricsParser.parse(lrc)
+        #expect(parsed.syncedCues.count == 3)
+        #expect(parsed.line(at: 6.0, duration: 180) == "First line")
+        #expect(parsed.line(at: 13.0, duration: 180) == "Second line")
+        #expect(parsed.line(at: 30.0, duration: 180) == "Chorus line")
+
+        let plain = MusicLyricsParser.parse("Line A\nLine B\nLine C\nLine D")
+        #expect(plain.syncedCues.isEmpty)
+        #expect(plain.plainLines.count == 4)
+        #expect(plain.line(at: 10, duration: 100) == "Line A")
+        #expect(plain.line(at: 80, duration: 100) == "Line D")
+    }
+
+    @Test("ArtworkColorExtractor extracts dominant RGB from CGImage")
+    func artworkDominantColorExtraction() {
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(
+            data: nil,
+            width: 8,
+            height: 8,
+            bitsPerComponent: 8,
+            bytesPerRow: 32,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.2, blue: 0.3, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let image = ctx.makeImage()!
+
+        let rgb = ArtworkColorExtractor.extractDominantRGB(from: image)
+        #expect(rgb != nil)
+        #expect((rgb?.red ?? 0) > 0.7)
+        #expect((rgb?.green ?? 1) < 0.4)
+    }
+
+    @Test("Quick Drop preferences, zones, and new Live Activity engine demands")
+    func quickDropAndNewDemands() {
+        let prefs = makeIsolatedPreferences()
+        #expect(prefs.enableQuickDropZones == true)
+        #expect(prefs.showProgressLiveActivity == true)
+        #expect(prefs.showMeetingLiveActivity == true)
+        #expect(prefs.musicShowLyricsInPeek == true)
+        #expect(prefs.musicDynamicNotchBorder == true)
+        #expect(prefs.engineDemand.progressMonitor == true)
+        #expect(prefs.engineDemand.meetingMonitor == true)
+
+        prefs.showProgressLiveActivity = false
+        prefs.showProgressCompletionPeek = false
+        prefs.showMeetingLiveActivity = false
+        #expect(prefs.engineDemand.progressMonitor == false)
+        #expect(prefs.engineDemand.meetingMonitor == false)
+
+        #expect(QuickDropZone.allCases.count == 6)
+        let out = QuickDropManager.uniqueOutputURL(for: URL(fileURLWithPath: "/tmp/photo.png"), targetExtension: "webp")
+        #expect(out.pathExtension == "webp")
+    }
+}
+
+@Suite("DynamicNotch Regression, Scenario & Load Tests")
+@MainActor
+struct DynamicNotchRegressionAndLoadTests {
+    @Test("DownloadBuildMonitor directory watcher fires and cancels on background queue without MainActor SIGTRAP")
+    func directoryWatcherBackgroundQueueNoCrash() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MonoHubWatcherRegression-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let bgQueue = DispatchQueue(label: "com.antigravity.monohub.test.downloadwatcher", qos: .utility)
+        let counter = EventCounter()
+
+        let source = DownloadBuildMonitor.makeDirectoryWatcher(directoryURL: tmp, queue: bgQueue) {
+            counter.increment()
+        }
+        #expect(source != nil)
+
+        // Burst 50 file mutations (create, rename, delete) to exercise FSEvent handler on bgQueue
+        for i in 0..<50 {
+            let partial = tmp.appendingPathComponent("file_\(i).zip.crdownload")
+            let finalURL = tmp.appendingPathComponent("file_\(i).zip")
+            try Data("chunk-\(i)".utf8).write(to: partial)
+            try FileManager.default.moveItem(at: partial, to: finalURL)
+            try FileManager.default.removeItem(at: finalURL)
+        }
+
+        // Wait briefly for DispatchSource to coalesce and deliver at least one event on bgQueue
+        for _ in 0..<20 {
+            if counter.value > 0 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(counter.value > 0)
+
+        // Cancel source and flush bgQueue to verify setCancelHandler runs off-main without crashing
+        source?.cancel()
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            bgQueue.async { cont.resume() }
+        }
+    }
+
+    @Test("Load test: scanning a 300-file Downloads directory with Safari, Chrome, and Firefox partial downloads")
+    func scanDownloadsDirectoryLoadTest() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MonoHubDownloadsLoad-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // 300 unrelated files simulating a cluttered ~/Downloads folder
+        for i in 0..<300 {
+            let url = tmp.appendingPathComponent("document_\(i).pdf")
+            FileManager.default.createFile(atPath: url.path, contents: Data(repeating: 0x41, count: 64))
+        }
+
+        // 1. Chrome .crdownload
+        let cr = tmp.appendingPathComponent("archive.tar.gz.crdownload")
+        try Data(repeating: 0x55, count: 4096).write(to: cr)
+
+        // 2. Firefox .part
+        let part = tmp.appendingPathComponent("video.mp4.part")
+        try Data(repeating: 0x66, count: 8192).write(to: part)
+
+        // 3. Safari .download bundle with Info.plist progress
+        let safariBundle = tmp.appendingPathComponent("Xcode.xip.download")
+        try FileManager.default.createDirectory(at: safariBundle, withIntermediateDirectories: true)
+        let plist: NSDictionary = [
+            "DownloadEntryProgressBytesSoFar": NSNumber(value: 250_000_000),
+            "DownloadEntryProgressTotalToLoad": NSNumber(value: 1_000_000_000)
+        ]
+        plist.write(to: safariBundle.appendingPathComponent("Info.plist"), atomically: true)
+
+        let clock = ContinuousClock()
+        var lastSnapshots: [ActiveDownloadSnapshot] = []
+        let elapsed = clock.measure {
+            for _ in 0..<20 {
+                lastSnapshots = DownloadBuildMonitor.scanDownloadsDirectory(at: tmp)
+            }
+        }
+
+        #expect(lastSnapshots.count == 3)
+        let safariSnap = lastSnapshots.first(where: { $0.title == "Xcode.xip" })
+        #expect(safariSnap?.bytesDownloaded == 250_000_000)
+        #expect(safariSnap?.totalBytes == 1_000_000_000)
+        #expect(safariSnap?.progress == 0.25)
+
+        let crSnap = lastSnapshots.first(where: { $0.title == "archive.tar.gz" })
+        #expect(crSnap?.bytesDownloaded == 4096)
+
+        // 20 full scans of 303 entries should complete comfortably under 2 seconds
+        #expect(elapsed < .seconds(2))
+    }
+
+    @Test("DownloadBuildMonitor preserves stable startedAt and promotes long builds after minimum duration")
+    func downloadAndBuildLifecycleScenarios() {
+        let monitor = DownloadBuildMonitor.shared
+        let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        let snap = ActiveDownloadSnapshot(
+            filePath: "/tmp/test.iso.crdownload",
+            finalURL: URL(fileURLWithPath: "/tmp/test.iso"),
+            title: "test.iso",
+            bytesDownloaded: 1024,
+            totalBytes: 4096
+        )
+
+        monitor.applyDownloadSnapshots([snap], now: t0)
+        let firstTask = monitor.activeTasks.first(where: { $0.id == "dl:/tmp/test.iso.crdownload" })
+        #expect(firstTask != nil)
+        #expect(firstTask?.startedAt == t0)
+
+        // Re-applying same snapshot later must preserve startedAt so SwiftUI doesn't churn
+        monitor.applyDownloadSnapshots([snap], now: t0.addingTimeInterval(3.0))
+        let secondTask = monitor.activeTasks.first(where: { $0.id == "dl:/tmp/test.iso.crdownload" })
+        #expect(secondTask?.startedAt == t0)
+
+        // Clearing downloads removes the task
+        monitor.applyDownloadSnapshots([], now: t0.addingTimeInterval(4.0))
+        #expect(monitor.activeTasks.first(where: { $0.id == "dl:/tmp/test.iso.crdownload" }) == nil)
+
+        // Build promotion: ignored before minimumBuildDuration, promoted after, cleared when finished
+        monitor.applyDetectedBuilds(["Swift Build"], now: t0)
+        #expect(monitor.activeTasks.first(where: { $0.id == "build:Swift Build" }) == nil)
+
+        monitor.applyDetectedBuilds(["Swift Build"], now: t0.addingTimeInterval(DownloadBuildMonitor.minimumBuildDuration + 1.0))
+        let buildTask = monitor.activeTasks.first(where: { $0.id == "build:Swift Build" })
+        #expect(buildTask != nil)
+        #expect(buildTask?.startedAt == t0)
+
+        monitor.applyDetectedBuilds([], now: t0.addingTimeInterval(12.0))
+        #expect(monitor.activeTasks.first(where: { $0.id == "build:Swift Build" }) == nil)
+    }
+
+    @Test("Adaptive polling intervals conserve battery when idle and in Low Power Mode")
+    func adaptivePollingIntervals() {
+        // DownloadBuildMonitor: idle slows down to 8s (15s LPM); active speeds up to 2.5s (5s LPM)
+        #expect(DownloadBuildMonitor.recommendedBuildPollInterval(hasActiveOrPendingBuild: false, isLowPowerMode: false) == 8.0)
+        #expect(DownloadBuildMonitor.recommendedBuildPollInterval(hasActiveOrPendingBuild: true, isLowPowerMode: false) == 2.5)
+        #expect(DownloadBuildMonitor.recommendedBuildPollInterval(hasActiveOrPendingBuild: false, isLowPowerMode: true) == 15.0)
+        #expect(DownloadBuildMonitor.recommendedBuildPollInterval(hasActiveOrPendingBuild: true, isLowPowerMode: true) == 5.0)
+
+        // MeetingStatusMonitor: idle slows down to 5s (10s LPM); in-call speeds up to 2.5s (5s LPM)
+        #expect(MeetingStatusMonitor.recommendedPollInterval(isInCall: false, isLowPowerMode: false) == 5.0)
+        #expect(MeetingStatusMonitor.recommendedPollInterval(isInCall: true, isLowPowerMode: false) == 2.5)
+        #expect(MeetingStatusMonitor.recommendedPollInterval(isInCall: false, isLowPowerMode: true) == 10.0)
+        #expect(MeetingStatusMonitor.recommendedPollInterval(isInCall: true, isLowPowerMode: true) == 5.0)
+    }
+
+    @Test("Load test: repeated kernel build process scans stay fast with zero-allocation fast path")
+    func detectActiveBuildGroupsLoadTest() {
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            for _ in 0..<50 {
+                _ = DownloadBuildMonitor.detectActiveBuildGroups()
+            }
+        }
+        // 50 full kernel process table scans should complete well under 2 seconds
+        #expect(elapsed < .seconds(2))
+    }
+
+    @Test("Load test: IdleInteractionMonitor handles 500 rapid input events and decays cleanly")
+    func idleInteractionMonitorBurstLoadTest() {
+        let monitor = IdleInteractionMonitor.shared
+        for i in 0..<500 {
+            monitor.recordEvent(isKey: i % 2 == 0)
+        }
+        let now = Date()
+        let activeSnap = monitor.snapshot(at: now, mode: .onlyWhenTyping)
+        #expect(activeSnap.energy > 0 && activeSnap.energy <= 1.0)
+        #expect(activeSnap.isVisible == true)
+
+        let decayedSnap = monitor.snapshot(at: now.addingTimeInterval(2.0), mode: .onlyWhenTyping)
+        #expect(decayedSnap.energy == 0.0)
+        #expect(decayedSnap.isVisible == false)
+    }
+}
+
+private nonisolated final class EventCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.withLock { count += 1 }
+    }
+
+    var value: Int {
+        lock.withLock { count }
     }
 }

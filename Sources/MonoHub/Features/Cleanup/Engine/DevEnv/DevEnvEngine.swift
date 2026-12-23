@@ -118,6 +118,18 @@ nonisolated final class DevEnvEngine: Sendable {
             ))
         }
 
+        let previews = xcodeDir.appendingPathComponent("UserData/Previews/Simulator Devices", isDirectory: true)
+        if fm.fileExists(atPath: previews.path) {
+            candidates.append(RawCandidate(
+                name: localized("Xcode SwiftUI Previews"),
+                category: .xcode,
+                url: previews,
+                detail: localized("SwiftUI canvas simulator caches"),
+                isSafeCache: true,
+                lastModified: nil
+            ))
+        }
+
         let cocoapodsCache = caches.appendingPathComponent("CocoaPods", isDirectory: true)
         if fm.fileExists(atPath: cocoapodsCache.path) {
             candidates.append(RawCandidate(
@@ -187,6 +199,30 @@ nonisolated final class DevEnvEngine: Sendable {
                 category: .node,
                 url: bunCache,
                 detail: localized("Bun package cache"),
+                isSafeCache: true,
+                lastModified: nil
+            ))
+        }
+
+        let denoCache = caches.appendingPathComponent("deno", isDirectory: true)
+        if fm.fileExists(atPath: denoCache.path) {
+            candidates.append(RawCandidate(
+                name: localized("Deno Cache"),
+                category: .node,
+                url: denoCache,
+                detail: localized("Deno module and compilation cache"),
+                isSafeCache: true,
+                lastModified: nil
+            ))
+        }
+
+        let miseCache = caches.appendingPathComponent("mise", isDirectory: true)
+        if fm.fileExists(atPath: miseCache.path) {
+            candidates.append(RawCandidate(
+                name: localized("mise Cache"),
+                category: .homebrew,
+                url: miseCache,
+                detail: localized("Toolchain version manager cache"),
                 isSafeCache: true,
                 lastModified: nil
             ))

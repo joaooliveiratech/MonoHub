@@ -96,7 +96,9 @@ enum NotchFeature: FeatureModule {
             IdleInteractionMonitor.shared.stop()
         }
 
-        NotchWindowController.shared.setScrollMonitoring(demand.scrollMonitor && awakeAndVisible)
+        NotchWindowController.shared.setScrollMonitoring(demand.scrollMonitor && awakeAndVisible && !controller.isExpanded)
+        DownloadBuildMonitor.shared.setPaused(!awakeAndVisible)
+        MeetingStatusMonitor.shared.setPaused(!awakeAndVisible)
 
         if controller.isExpanded && awakeAndVisible {
             let tab = prefs.resolvedActiveTab
@@ -125,6 +127,8 @@ enum NotchFeature: FeatureModule {
         toggle(demand.systemHUD, AudioVolumeManager.shared.startMonitoring, AudioVolumeManager.shared.stopMonitoring)
         toggle(demand.media || demand.systemHUD, { AudioDeviceManager.shared.startMonitoring(client: "NotchFeature") }, { AudioDeviceManager.shared.stopMonitoring(client: "NotchFeature") })
         toggle(demand.clipboard, ClipboardManager.shared.start, ClipboardManager.shared.stop)
+        toggle(demand.progressMonitor, DownloadBuildMonitor.shared.start, DownloadBuildMonitor.shared.stop)
+        toggle(demand.meetingMonitor, MeetingStatusMonitor.shared.start, MeetingStatusMonitor.shared.stop)
         toggle(demand.aiQuota, {
             if FeatureManager.shared.isEnabled(.aiQuota) && !AIQuotaFeature.isActive {
                 AIQuotaFeature.activate()
@@ -158,7 +162,7 @@ enum NotchFeature: FeatureModule {
             TeleprompterManager.shared.pause()
         }
         NotchStatusItemController.shared.setVisible(demand.statusItem)
-        NotchWindowController.shared.setScrollMonitoring(demand.scrollMonitor && !NotchWindowController.shared.isDisplayAsleep && !AppExclusionManager.shared.isSuppressed)
+        NotchWindowController.shared.setScrollMonitoring(demand.scrollMonitor && !NotchWindowController.shared.isDisplayAsleep && !AppExclusionManager.shared.isSuppressed && !NotchWindowController.shared.isExpanded)
     }
 
     private static func toggle(_ enabled: Bool, _ start: @MainActor () -> Void, _ stop: @MainActor () -> Void) {

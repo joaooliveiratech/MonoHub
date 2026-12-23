@@ -49,10 +49,12 @@ actor CodexUsageService {
 
     private static let usageURL = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
 
-    private let http = HTTPClient(timeout: 6.0, resourceTimeout: 8.0)
+    private let http = HTTPClient.shared
     private let decoder = JSONDecoder()
+    private var backoffUntil: Date?
 
-    func fetchUsage() async -> ProviderStatus {
+    func fetchUsage(force: Bool = false) async -> ProviderStatus {
+        if force { backoffUntil = nil }
         guard let auth = await loadAuth() else {
             return ProviderStatus(
                 provider: .codex,
@@ -89,6 +91,18 @@ actor CodexUsageService {
             )
         }
 
+        if let backoffUntil, backoffUntil > Date() {
+            return ProviderStatus(
+                provider: .codex,
+                state: .warning("Rate Limited"),
+                planName: auth.planName,
+                authSource: auth.source,
+                errorMessage: "OpenAI is throttling quota lookups.",
+                actionSuggestion: "Next attempt \(backoffUntil.formatted(date: .omitted, time: .shortened)).",
+                lastUpdated: Date()
+            )
+        }
+
         var request = URLRequest.get(Self.usageURL, timeout: 6.0, bearer: token, userAgent: AppInfo.userAgent)
         if let accountID = auth.accountID, !accountID.isEmpty {
             request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-Id")
@@ -99,6 +113,7 @@ actor CodexUsageService {
 
             switch response.statusCode {
             case 200:
+                backoffUntil = nil
                 return decodeUsage(data, auth: auth)
 
             case 401, 403:
@@ -109,6 +124,19 @@ actor CodexUsageService {
                     authSource: auth.source,
                     errorMessage: errorMessage(from: data) ?? "Session expired.",
                     actionSuggestion: "Open `codex` once to renew the session, or run `codex login`.",
+                    lastUpdated: Date()
+                )
+
+            case 429:
+                let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                backoffUntil = Date().addingTimeInterval(max(30, retryAfter ?? 60))
+                return ProviderStatus(
+                    provider: .codex,
+                    state: .warning("Rate Limited"),
+                    planName: auth.planName,
+                    authSource: auth.source,
+                    errorMessage: "OpenAI is throttling quota lookups.",
+                    actionSuggestion: backoffUntil.map { "Next attempt \($0.formatted(date: .omitted, time: .shortened))." },
                     lastUpdated: Date()
                 )
 
@@ -192,6 +220,9 @@ actor CodexUsageService {
     private func errorMessage(from data: Data) -> String? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         for key in ["detail", "error"] {
+            if let message = root[key] as? String, !message.isEmpty {
+                return message
+            }
             if let nested = root[key] as? [String: Any], let message = nested["message"] as? String {
                 return message
             }

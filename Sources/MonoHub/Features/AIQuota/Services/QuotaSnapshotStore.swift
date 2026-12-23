@@ -16,6 +16,8 @@ nonisolated struct QuotaSnapshotDTO: Codable, Sendable {
     let authSource: String
     let windows: [WindowDTO]
     let balance: ProviderBalance?
+    let bankedCredits: [BankedCredit]?
+    let tankLimit: Double?
     let accountDetail: String?
     let lastUpdated: Date?
 
@@ -39,6 +41,8 @@ nonisolated struct QuotaSnapshotDTO: Codable, Sendable {
             authSource: authSource,
             windows: quotaWindows,
             balance: balance,
+            bankedCredits: bankedCredits ?? [],
+            tankLimit: tankLimit,
             errorMessage: nil,
             actionSuggestion: nil,
             accountDetail: accountDetail?.contains("@") == true ? nil : accountDetail,
@@ -64,6 +68,8 @@ nonisolated struct QuotaSnapshotDTO: Codable, Sendable {
             authSource: status.authSource,
             windows: windowDTOs,
             balance: status.balance,
+            bankedCredits: status.bankedCredits.isEmpty ? nil : status.bankedCredits,
+            tankLimit: status.tankLimit,
             accountDetail: status.accountDetail?.contains("@") == true ? nil : status.accountDetail,
             lastUpdated: status.lastUpdated
         )
@@ -77,19 +83,17 @@ actor QuotaSnapshotStore {
     private static let fileName = "quota_snapshots.json"
 
     private static var fileURL: URL {
-        let baseDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent(directoryName, isDirectory: true)
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let baseDir = appSupport.appendingPathComponent(directoryName, isDirectory: true)
         return baseDir.appendingPathComponent(fileName)
     }
 
     private let encoder: JSONEncoder
-    private let decoder: JSONDecoder
 
     private init() {
         encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
     }
 
     nonisolated static func loadSnapshotsSync() -> [ProviderType: ProviderStatus] {

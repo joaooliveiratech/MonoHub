@@ -14,15 +14,30 @@ public enum AudioTransportType: Sendable, Hashable {
 
     public init(rawValue: UInt32) {
         switch rawValue {
-        case 1651274862: self = .builtIn
-        case 1651275109, 1651271009: self = .bluetooth
-        case 1751412073: self = .hdmi
-        case 1685090932: self = .displayPort
-        case 1970496032: self = .usb
-        case 1634230896: self = .airPlay
-        case 1986622068: self = .virtual
-        case 1667463012: self = .continuity
+        case kAudioDeviceTransportTypeBuiltIn: self = .builtIn
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: self = .bluetooth
+        case kAudioDeviceTransportTypeHDMI: self = .hdmi
+        case kAudioDeviceTransportTypeDisplayPort: self = .displayPort
+        case kAudioDeviceTransportTypeUSB: self = .usb
+        case kAudioDeviceTransportTypeAirPlay: self = .airPlay
+        case kAudioDeviceTransportTypeVirtual: self = .virtual
+        case kAudioDeviceTransportTypeContinuityCaptureWired, kAudioDeviceTransportTypeContinuityCaptureWireless:
+            self = .continuity
         default: self = .other(rawValue)
+        }
+    }
+
+    var localizedLabel: String {
+        switch self {
+        case .builtIn: return localized("Built-in")
+        case .bluetooth: return localized("Bluetooth")
+        case .hdmi: return localized("HDMI")
+        case .displayPort: return localized("DisplayPort")
+        case .usb: return localized("USB")
+        case .airPlay: return localized("AirPlay")
+        case .virtual: return localized("Virtual")
+        case .continuity: return localized("Continuity")
+        case .other: return localized("External")
         }
     }
 }

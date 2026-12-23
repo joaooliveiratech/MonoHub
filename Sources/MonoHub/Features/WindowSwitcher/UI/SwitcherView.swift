@@ -116,11 +116,15 @@ struct SwitcherView: View {
             WindowGrid(viewModel: viewModel, layout: layout, onConfirm: onConfirm)
                 .frame(height: layout.gridHeight)
 
-            ShortcutLegend()
-                .frame(height: 20)
+            Divider()
+                .opacity(0.35)
                 .padding(.horizontal, SwitcherMetrics.gridHorizontalPadding)
-                .padding(.top, 4)
-                .padding(.bottom, 12)
+
+            ShortcutLegend(selectedWindow: viewModel.selectedWindow)
+                .frame(height: 24)
+                .padding(.horizontal, SwitcherMetrics.gridHorizontalPadding)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
         }
         .frame(width: layout.panelSize.width, height: layout.panelSize.height)
         .switcherGlassPanel()
@@ -150,21 +154,35 @@ struct SwitcherView: View {
             )
 
             if viewModel.isAppOnlyMode {
-                Text(localized("Current App"))
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.tint)
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
-                    .background(Capsule().fill(.tint.opacity(0.15)))
+                HStack(spacing: 5) {
+                    if let targetPID = viewModel.targetAppPID {
+                        RunningAppIconView(pid: targetPID, size: 14)
+                    }
+                    Text(viewModel.targetAppName ?? localized("Current App"))
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.tint)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(Capsule().fill(.tint.opacity(0.15)))
             }
 
             Spacer(minLength: 8)
 
-            let count = viewModel.filteredWindows.count
-            Text(count == 1 ? localized("1 window") : localized("%d windows", count))
-                .font(.callout)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+            let filteredCount = viewModel.filteredWindows.count
+            let totalCount = viewModel.windows.count
+            if !viewModel.searchQuery.isEmpty {
+                Text("\(filteredCount) / \(totalCount)")
+                    .font(.callout.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(filteredCount == 1 ? localized("1 window") : localized("%d windows", filteredCount))
+                    .font(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
 
             HStack(spacing: 2) {
                 ToolbarIconButton(
@@ -220,6 +238,7 @@ private struct WindowGrid: View {
     var body: some View {
         let windows = viewModel.filteredWindows
         let selectedID = viewModel.selectedWindow?.id
+        let activeID = viewModel.activeWindowID
         let quickNumbers = viewModel.quickNumbers()
         let columns = Array(
             repeating: GridItem(.fixed(layout.card.width), spacing: SwitcherMetrics.columnSpacing),
@@ -237,6 +256,7 @@ private struct WindowGrid: View {
                                 window: window,
                                 slot: viewModel.slot(for: window.id),
                                 isSelected: window.id == selectedID,
+                                isActiveWindow: window.id == activeID,
                                 quickNumber: quickNumbers[window.id],
                                 thumbnailSize: layout.thumbnail,
                                 onSelect: { viewModel.select(id: window.id) },
@@ -304,6 +324,11 @@ private struct QuickLookView: View {
 
             HStack(spacing: 14) {
                 WindowStatusGlyphs(window: window)
+                if window.bounds.width > 0, window.bounds.height > 0 {
+                    Text("\(Int(window.bounds.width))×\(Int(window.bounds.height))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
                 SwitcherShortcutHint(key: "W", description: localized("Close"))
                 SwitcherShortcutHint(key: "M", description: localized("Minimize"))
                 SwitcherShortcutHint(key: "Z", description: localized("Zoom"))
@@ -320,23 +345,41 @@ private struct QuickLookView: View {
 }
 
 private struct ShortcutLegend: View {
+    let selectedWindow: WindowInfo?
+
     var body: some View {
         HStack(spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                legend(ShortcutCatalog.legend)
-                legend(ShortcutCatalog.legend.suffix(2))
+            if let selectedWindow {
+                HStack(spacing: 6) {
+                    RunningAppIconView(pid: selectedWindow.pid, size: 15)
+                    Text(selectedWindow.displayTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if selectedWindow.displayTitle != selectedWindow.appName {
+                        Text("· \(selectedWindow.appName)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .layoutPriority(0)
             }
 
             Spacer(minLength: 8)
 
-            Text("v\(AppInfo.version)")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.tertiary)
+            ViewThatFits(in: .horizontal) {
+                legend(ShortcutCatalog.legend)
+                legend(ShortcutCatalog.legend.prefix(3))
+                legend(ShortcutCatalog.legend.prefix(1))
+            }
+            .layoutPriority(1)
         }
     }
 
     private func legend(_ items: some RandomAccessCollection<ShortcutItem>) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             ForEach(Array(items)) { SwitcherShortcutHint($0) }
         }
     }

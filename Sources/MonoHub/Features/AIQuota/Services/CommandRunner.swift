@@ -38,17 +38,22 @@ nonisolated enum CommandRunner {
         }
 
         try process.run()
+        try? output.fileHandleForWriting.close()
 
         let handle = SpawnedProcess(process)
         let watchdog = Task {
             try await Task.sleep(for: timeout)
-            handle.terminate()
+            handle.terminate(reason: .timedOut)
         }
 
-        let data = await withTaskCancellationHandler {
-            await readToEnd(output.fileHandleForReading)
+        let (data, exceededLimit) = await withTaskCancellationHandler {
+            await readToEnd(output.fileHandleForReading, maximumBytes: maximumOutputBytes)
         } onCancel: {
-            handle.terminate()
+            handle.terminate(reason: .cancelled)
+        }
+
+        if exceededLimit {
+            handle.terminate(reason: .outputTooLarge)
         }
 
         var status: Int32 = -1
@@ -57,8 +62,17 @@ nonisolated enum CommandRunner {
         }
         watchdog.cancel()
 
-        if handle.wasTerminated { throw Failure.timedOut }
-        guard data.count <= maximumOutputBytes else { throw Failure.outputTooLarge }
+        switch handle.terminationReason {
+        case .cancelled:
+            throw CancellationError()
+        case .timedOut:
+            throw Failure.timedOut
+        case .outputTooLarge:
+            throw Failure.outputTooLarge
+        case .none:
+            break
+        }
+        guard !exceededLimit, data.count <= maximumOutputBytes else { throw Failure.outputTooLarge }
         guard status == 0 else { throw Failure.exitStatus(status) }
         return data
     }
@@ -73,32 +87,62 @@ nonisolated enum CommandRunner {
         return access(path, X_OK) == 0
     }
 
-    private static func readToEnd(_ handle: FileHandle) async -> Data {
+    private static func readToEnd(_ handle: FileHandle, maximumBytes: Int) async -> (Data, Bool) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                let data = (try? handle.readToEnd()) ?? Data()
-                continuation.resume(returning: data)
+                var buffer = Data()
+                let chunkLimit = 16 * 1024
+                var exceeded = false
+                while true {
+                    let chunk = (try? handle.read(upToCount: chunkLimit)) ?? Data()
+                    if chunk.isEmpty { break }
+                    if buffer.count + chunk.count > maximumBytes {
+                        exceeded = true
+                        try? handle.close()
+                        break
+                    }
+                    buffer.append(chunk)
+                }
+                continuation.resume(returning: (buffer, exceeded))
             }
         }
     }
 }
 
 nonisolated private final class SpawnedProcess: Sendable {
-    private let state: Mutex<(process: Process?, terminated: Bool)>
+    enum TerminationReason: Sendable {
+        case none
+        case timedOut
+        case cancelled
+        case outputTooLarge
+    }
+
+    private let state: Mutex<(process: Process?, reason: TerminationReason)>
 
     init(_ process: Process) {
-        state = Mutex((process: process, terminated: false))
+        state = Mutex((process: process, reason: .none))
     }
 
-    var wasTerminated: Bool {
-        state.withLock { $0.terminated }
+    var terminationReason: TerminationReason {
+        state.withLock { $0.reason }
     }
 
-    func terminate() {
-        state.withLock { current in
-            guard let process = current.process, process.isRunning else { return }
-            current.terminated = true
+    func terminate(reason: TerminationReason) {
+        let pidToKill: pid_t? = state.withLock { current in
+            guard let process = current.process, process.isRunning else { return nil }
+            if current.reason == .none {
+                current.reason = reason
+            }
             process.terminate()
+            return process.processIdentifier
+        }
+        if let pid = pidToKill, pid > 0 {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+                let stillRunning = self.state.withLock { $0.process?.isRunning ?? false }
+                if stillRunning, kill(pid, 0) == 0 {
+                    _ = kill(pid, SIGKILL)
+                }
+            }
         }
     }
 }

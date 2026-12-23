@@ -167,6 +167,7 @@ struct ExpandedNotchView: View {
                 Image(systemName: selectedTab.iconName)
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(selectedTab.accentColor)
+                    .contentTransition(.symbolEffect(.replace))
             }
 
             Text(selectedTab.title)
@@ -436,6 +437,7 @@ private struct NotchHeaderIconButton: View {
             Image(systemName: systemName)
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(tint ?? Color.white.opacity(isHovered ? 0.98 : 0.70))
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 26, height: 26)
                 .background(
                     Circle()

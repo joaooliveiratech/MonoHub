@@ -256,7 +256,9 @@ struct StartupView: View {
             TableColumn(localized("Size")) { item in
                 Text(item.sizeBytes > 0 ? Formatting.bytes(item.sizeBytes) : "—")
                     .font(.caption)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .width(min: 70, ideal: 85)
 
@@ -273,14 +275,7 @@ struct StartupView: View {
                     }()
 
                     if let url = targetURL {
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        } label: {
-                            Image(systemName: "folder")
-                                .font(.system(size: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .help(localized("Reveal in Finder"))
+                        RevealInFinderButton(url: url)
                     }
 
                     if !item.isApple {

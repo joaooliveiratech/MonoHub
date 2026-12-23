@@ -3,8 +3,8 @@ import Foundation
 nonisolated enum AppInfo {
     static let name = "MonoHub"
     static let appName = "MonoHub"
-    static let version = "0.17.8"
-    static let build = "64"
+    static let version = "0.19.0"
+    static let build = "67"
     static var userAgent: String { "\(name)/\(version)" }
     static let bundleId = "com.antigravity.monohub"
     static let bundleIdentifier = "com.antigravity.monohub"

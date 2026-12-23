@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import OSLog
 
 nonisolated enum MenuBarDisplayMode: String, CaseIterable, Identifiable, Sendable {
     case ringValue
@@ -29,12 +28,54 @@ nonisolated enum MenuBarDisplayMode: String, CaseIterable, Identifiable, Sendabl
     }
 }
 
+nonisolated enum MenuBarScope: String, CaseIterable, Identifiable, Sendable {
+    case allEnabled
+    case primaryOnly
+    case highestUsage
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .allEnabled: return localized("All enabled providers")
+        case .primaryOnly: return localized("Primary model only")
+        case .highestUsage: return localized("Highest usage (Auto)")
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .allEnabled: return localized("All")
+        case .primaryOnly: return localized("Primary")
+        case .highestUsage: return localized("Auto Peak")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .allEnabled: "square.grid.2x2"
+        case .primaryOnly: "star.fill"
+        case .highestUsage: "flame.fill"
+        }
+    }
+}
+
 nonisolated enum DefaultsKey {
     static let refreshInterval = "MonoHub_aiQuota_refresh_interval"
     static let displayMode = "MonoHub_aiQuota_display_mode"
+    static let menuBarScope = "MonoHub_aiQuota_menu_bar_scope"
+    static let primaryProvider = "MonoHub_aiQuota_primary_provider"
+    static let primaryWindowByProvider = "MonoHub_aiQuota_primary_window_by_provider"
     static let enabledProviders = "MonoHub_aiQuota_enabled_providers"
     static let notificationsEnabled = "MonoHub_aiQuota_notifications_enabled"
     static let warningThreshold = "MonoHub_aiQuota_warning_threshold"
+    static let criticalThreshold = "MonoHub_aiQuota_critical_threshold"
+    static let notifyOnWarning = "MonoHub_aiQuota_notify_on_warning"
+    static let notifyOnCritical = "MonoHub_aiQuota_notify_on_critical"
+    static let notifyOnReset = "MonoHub_aiQuota_notify_on_reset"
+    static let notifyOnPaceWarning = "MonoHub_aiQuota_notify_on_pace_warning"
+    static let notifyOnCreditExpiring = "MonoHub_aiQuota_notify_on_credit_expiring"
+    static let batterySaverEnabled = "MonoHub_aiQuota_battery_saver_enabled"
     static let antigravityCLIEnabled = "MonoHub_aiQuota_antigravity_cli_enabled"
     static let providerOrder = "MonoHub_aiQuota_provider_order"
     static let alertColors = "MonoHub_aiQuota_alert_colors"
@@ -60,7 +101,59 @@ final class QuotaPreferencesManager {
     }
 
     var warningThreshold: Double {
-        didSet { defaults.set(warningThreshold, forKey: Key.warningThreshold) }
+        didSet {
+            let clamped = min(max(warningThreshold, 50.0), 90.0)
+            if warningThreshold != clamped {
+                warningThreshold = clamped
+                return
+            }
+            defaults.set(warningThreshold, forKey: Key.warningThreshold)
+            if criticalThreshold < warningThreshold + 5.0 {
+                criticalThreshold = min(100.0, warningThreshold + 5.0)
+            }
+            AIQuotaStatusItemController.shared.updateImage()
+        }
+    }
+
+    var criticalThreshold: Double {
+        didSet {
+            let minCritical = min(100.0, warningThreshold + 5.0)
+            let clamped = min(max(criticalThreshold, minCritical), 100.0)
+            if criticalThreshold != clamped {
+                criticalThreshold = clamped
+                return
+            }
+            defaults.set(criticalThreshold, forKey: Key.criticalThreshold)
+            AIQuotaStatusItemController.shared.updateImage()
+        }
+    }
+
+    var notifyOnWarning: Bool {
+        didSet { defaults.set(notifyOnWarning, forKey: Key.notifyOnWarning) }
+    }
+
+    var notifyOnCritical: Bool {
+        didSet { defaults.set(notifyOnCritical, forKey: Key.notifyOnCritical) }
+    }
+
+    var notifyOnReset: Bool {
+        didSet { defaults.set(notifyOnReset, forKey: Key.notifyOnReset) }
+    }
+
+    var notifyOnPaceWarning: Bool {
+        didSet { defaults.set(notifyOnPaceWarning, forKey: Key.notifyOnPaceWarning) }
+    }
+
+    var notifyOnCreditExpiring: Bool {
+        didSet { defaults.set(notifyOnCreditExpiring, forKey: Key.notifyOnCreditExpiring) }
+    }
+
+    var batterySaverEnabled: Bool {
+        didSet {
+            guard batterySaverEnabled != oldValue else { return }
+            defaults.set(batterySaverEnabled, forKey: Key.batterySaverEnabled)
+            QuotaManager.shared.powerPolicyChanged()
+        }
     }
 
     var refreshInterval: TimeInterval {
@@ -86,6 +179,31 @@ final class QuotaPreferencesManager {
         }
     }
 
+    var menuBarScope: MenuBarScope {
+        didSet {
+            defaults.set(menuBarScope.rawValue, forKey: Key.menuBarScope)
+            AIQuotaStatusItemController.shared.updateImage()
+        }
+    }
+
+    var primaryProvider: ProviderType? {
+        didSet {
+            if let primaryProvider {
+                defaults.set(primaryProvider.id, forKey: Key.primaryProvider)
+            } else {
+                defaults.removeObject(forKey: Key.primaryProvider)
+            }
+            AIQuotaStatusItemController.shared.updateImage()
+        }
+    }
+
+    var primaryWindowByProvider: [String: String] {
+        didSet {
+            defaults.set(primaryWindowByProvider, forKey: Key.primaryWindowByProvider)
+            AIQuotaStatusItemController.shared.updateImage()
+        }
+    }
+
     var alertColors: Bool {
         didSet {
             defaults.set(alertColors, forKey: Key.alertColors)
@@ -107,8 +225,34 @@ final class QuotaPreferencesManager {
     var enabledProviders: [ProviderType] {
         didSet {
             defaults.set(enabledProviders.map(\.id), forKey: Key.enabledProviders)
+            if let primary = primaryProvider, !enabledProviders.contains(primary) {
+                primaryProvider = enabledProviders.first
+            }
             AIQuotaStatusItemController.shared.updateImage()
+            if Set(enabledProviders) != Set(oldValue) {
+                QuotaManager.shared.enabledProvidersChanged()
+            }
         }
+    }
+
+    var resolvedPrimaryProvider: ProviderType {
+        if let primaryProvider, enabledProviders.contains(primaryProvider) {
+            return primaryProvider
+        }
+        return enabledProviders.first ?? .claude
+    }
+
+    var alertPolicy: AlertPolicy {
+        AlertPolicy(
+            enabled: notificationsEnabled,
+            warningThreshold: warningThreshold,
+            criticalThreshold: criticalThreshold,
+            notifyOnWarning: notifyOnWarning,
+            notifyOnCritical: notifyOnCritical,
+            notifyOnReset: notifyOnReset,
+            notifyOnPaceWarning: notifyOnPaceWarning,
+            notifyOnCreditExpiring: notifyOnCreditExpiring
+        )
     }
 
     @ObservationIgnored
@@ -118,16 +262,30 @@ final class QuotaPreferencesManager {
         let defaults = UserDefaults.standard
 
         notificationsEnabled = defaults.object(forKey: Key.notificationsEnabled) as? Bool ?? true
+        notifyOnWarning = defaults.object(forKey: Key.notifyOnWarning) as? Bool ?? true
+        notifyOnCritical = defaults.object(forKey: Key.notifyOnCritical) as? Bool ?? true
+        notifyOnReset = defaults.object(forKey: Key.notifyOnReset) as? Bool ?? true
+        notifyOnPaceWarning = defaults.object(forKey: Key.notifyOnPaceWarning) as? Bool ?? true
+        notifyOnCreditExpiring = defaults.object(forKey: Key.notifyOnCreditExpiring) as? Bool ?? true
+        batterySaverEnabled = defaults.object(forKey: Key.batterySaverEnabled) as? Bool ?? true
         antigravityCLIEnabled = defaults.object(forKey: Key.antigravityCLIEnabled) as? Bool ?? true
 
-        let storedThreshold = defaults.double(forKey: Key.warningThreshold)
-        warningThreshold = storedThreshold > 0 ? storedThreshold : 80.0
+        let storedWarning = defaults.double(forKey: Key.warningThreshold)
+        let resolvedWarning = storedWarning > 0 ? min(max(storedWarning, 50.0), 90.0) : 80.0
+        warningThreshold = resolvedWarning
+
+        let storedCritical = defaults.double(forKey: Key.criticalThreshold)
+        let minCritical = min(100.0, resolvedWarning + 5.0)
+        criticalThreshold = storedCritical > 0 ? min(max(storedCritical, minCritical), 100.0) : max(95.0, minCritical)
 
         let storedInterval = defaults.double(forKey: Key.refreshInterval)
         refreshInterval = storedInterval > 0 ? storedInterval : 300.0
 
         displayMode = defaults.string(forKey: Key.displayMode)
             .flatMap(MenuBarDisplayMode.init(rawValue:)) ?? .ringValue
+
+        menuBarScope = defaults.string(forKey: Key.menuBarScope)
+            .flatMap(MenuBarScope.init(rawValue:)) ?? .allEnabled
 
         alertColors = defaults.object(forKey: Key.alertColors) as? Bool ?? true
         showInMenuBar = defaults.object(forKey: Key.showInMenuBar) as? Bool ?? true
@@ -142,11 +300,58 @@ final class QuotaPreferencesManager {
         let storedProviders = (defaults.stringArray(forKey: Key.enabledProviders) ?? [])
             .compactMap { id in ProviderType.allCases.first { $0.id == id } }
         let enabled = storedProviders.isEmpty ? [.claude, .antigravity] : storedProviders
-        enabledProviders = order.filter { enabled.contains($0) }
+        let orderedEnabled = order.filter { enabled.contains($0) }
+        enabledProviders = orderedEnabled
+
+        if let storedPrimaryID = defaults.string(forKey: Key.primaryProvider),
+           let provider = ProviderType.allCases.first(where: { $0.id == storedPrimaryID }),
+           orderedEnabled.contains(provider) {
+            primaryProvider = provider
+        } else {
+            primaryProvider = nil
+        }
+
+        primaryWindowByProvider = (defaults.dictionary(forKey: Key.primaryWindowByProvider) as? [String: String]) ?? [:]
     }
 
     func isProviderEnabled(_ provider: ProviderType) -> Bool {
         enabledProviders.contains(provider)
+    }
+
+    func isPrimaryProvider(_ provider: ProviderType) -> Bool {
+        primaryProvider == provider
+    }
+
+    func setPrimaryProvider(_ provider: ProviderType?) {
+        if let provider, !enabledProviders.contains(provider) {
+            enabledProviders = providerOrder.filter { enabledProviders.contains($0) || $0 == provider }
+            Task { await QuotaManager.shared.refresh(provider: provider, force: true) }
+        }
+        primaryProvider = provider
+    }
+
+    func preferredWindowID(for provider: ProviderType) -> String? {
+        let value = primaryWindowByProvider[provider.id]
+        return (value?.isEmpty == false) ? value : nil
+    }
+
+    func setPreferredWindowID(_ windowID: String?, for provider: ProviderType) {
+        var copy = primaryWindowByProvider
+        if let windowID, !windowID.isEmpty {
+            copy[provider.id] = windowID
+        } else {
+            copy.removeValue(forKey: provider.id)
+        }
+        primaryWindowByProvider = copy
+    }
+
+    @discardableResult
+    func enableDetectedProviders(_ providers: [ProviderType]) -> [ProviderType] {
+        let newlyEnabled = providers.filter { !enabledProviders.contains($0) }
+        guard !newlyEnabled.isEmpty else { return [] }
+        let combined = Set(enabledProviders).union(newlyEnabled)
+        enabledProviders = providerOrder.filter { combined.contains($0) }
+        return newlyEnabled
     }
 
     func toggleProvider(_ provider: ProviderType) {

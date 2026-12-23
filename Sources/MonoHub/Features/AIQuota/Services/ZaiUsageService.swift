@@ -9,7 +9,7 @@ actor ZaiUsageService {
         URL(string: "https://open.bigmodel.cn/api/monitor/usage/quota/limit")!
     ]
 
-    private let http = HTTPClient(timeout: 6.0, resourceTimeout: 8.0)
+    private let http = HTTPClient.shared
     private var preferredEndpoint = 0
 
     func fetchUsage() async -> ProviderStatus {
@@ -82,7 +82,9 @@ actor ZaiUsageService {
             percent = used / total * 100
         }
 
-        let resetsAt = FlexibleNumber.double(limit["nextResetTime"]).map { Date(timeIntervalSince1970: $0 / 1000) }
+        let resetsAt = FlexibleNumber.double(limit["nextResetTime"]).map { raw in
+            Date(timeIntervalSince1970: raw > 10_000_000_000 ? raw / 1000 : raw)
+        }
 
         if type == "TIME_LIMIT" {
             return QuotaWindow(name: "MCP · Monthly", usedPercent: percent, resetsAt: resetsAt, limitWindowSeconds: 30 * 86_400)

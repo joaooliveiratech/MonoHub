@@ -11,11 +11,11 @@ final class HotkeyManager {
     private static let hotKeySignature: OSType = 0x4D54494C
     private var eventHandlerRef: EventHandlerRef?
     private var registeredHotKeys: [EventHotKeyRef] = []
-    private var actionsByHotKeyID: [UInt32: WindowAction] = [:]
-    private var fallbackShortcuts: [ShortcutKey: WindowAction] = [:]
+    private var actionsByHotKeyID: [UInt32: [WindowAction]] = [:]
+    private var fallbackShortcuts: [ShortcutKey: [WindowAction]] = [:]
     private var fallbackMonitor: Any?
     private var isSuspended = false
-    private var appliedShortcuts: [ShortcutKey: WindowAction]?
+    private var appliedShortcuts: [ShortcutKey: [WindowAction]]?
 
     private init() {}
 
@@ -44,22 +44,23 @@ final class HotkeyManager {
         registerHotKeys(desired)
     }
 
-    private func desiredShortcuts() -> [ShortcutKey: WindowAction] {
+    private func desiredShortcuts() -> [ShortcutKey: [WindowAction]] {
         let prefs = TilePreferencesManager.shared
-        var shortcuts: [ShortcutKey: WindowAction] = [:]
+        var shortcuts: [ShortcutKey: [WindowAction]] = [:]
+        shortcuts.reserveCapacity(WindowAction.allCases.count)
         for action in WindowAction.allCases {
             if let shortcut = prefs.shortcut(for: action) {
-                shortcuts[shortcut] = action
+                shortcuts[shortcut, default: []].append(action)
             }
         }
 
         let vimLeft = ShortcutKey(kVK_ANSI_H, .optionShift)
         if shortcuts[vimLeft] == nil && !prefs.disabledShortcuts.contains(WindowAction.leftHalf.rawValue) {
-            shortcuts[vimLeft] = .leftHalf
+            shortcuts[vimLeft] = [.leftHalf]
         }
         let vimRight = ShortcutKey(kVK_ANSI_L, .optionShift)
         if shortcuts[vimRight] == nil && !prefs.disabledShortcuts.contains(WindowAction.rightHalf.rawValue) {
-            shortcuts[vimRight] = .rightHalf
+            shortcuts[vimRight] = [.rightHalf]
         }
         return shortcuts
     }
@@ -119,18 +120,20 @@ final class HotkeyManager {
         }
     }
 
-    private func registerHotKeys(_ shortcuts: [ShortcutKey: WindowAction]) {
-        var fallback: [ShortcutKey: WindowAction] = [:]
+    private func registerHotKeys(_ shortcuts: [ShortcutKey: [WindowAction]]) {
+        var fallback: [ShortcutKey: [WindowAction]] = [:]
         let sortedPairs = shortcuts.sorted { lhs, rhs in
-            if lhs.value.rawValue != rhs.value.rawValue {
-                return lhs.value.rawValue < rhs.value.rawValue
+            let leftName = lhs.value.first?.rawValue ?? ""
+            let rightName = rhs.value.first?.rawValue ?? ""
+            if leftName != rightName {
+                return leftName < rightName
             }
             return lhs.key.keyCode < rhs.key.keyCode
         }
 
         for (index, entry) in sortedPairs.enumerated() {
             let shortcut = entry.key
-            let action = entry.value
+            let actions = entry.value
             let id = UInt32(index + 1)
             var hotKeyRef: EventHotKeyRef?
             let status = RegisterEventHotKey(
@@ -144,11 +147,11 @@ final class HotkeyManager {
 
             if status == noErr, let hotKeyRef {
                 registeredHotKeys.append(hotKeyRef)
-                actionsByHotKeyID[id] = action
+                actionsByHotKeyID[id] = actions
             } else {
-                let name = action.rawValue
-                logger.error("Failed to register hotkey for \(name): \(status)")
-                fallback[shortcut] = action
+                let names = actions.map(\.rawValue).joined(separator: ",")
+                logger.error("Failed to register hotkey for \(names): \(status)")
+                fallback[shortcut] = actions
             }
         }
 
@@ -180,14 +183,22 @@ final class HotkeyManager {
     }
 
     private func handleHotKey(id: UInt32) {
-        guard let action = actionsByHotKeyID[id] else { return }
-        WindowManager.shared.perform(action: action)
+        guard let actions = actionsByHotKeyID[id], !actions.isEmpty else { return }
+        dispatch(actions)
     }
 
     private func handleFallback(_ event: NSEvent) {
         guard !event.isARepeat else { return }
         let shortcut = ShortcutKey(keyCode: event.keyCode, modifiers: ShortcutModifiers(nsEventModifiers: event.modifierFlags))
-        guard let action = fallbackShortcuts[shortcut] else { return }
-        WindowManager.shared.perform(action: action)
+        guard let actions = fallbackShortcuts[shortcut], !actions.isEmpty else { return }
+        dispatch(actions)
+    }
+
+    private func dispatch(_ actions: [WindowAction]) {
+        if actions.count == 1 {
+            WindowManager.shared.perform(action: actions[0])
+        } else {
+            WindowManager.shared.perform(sharedActions: actions)
+        }
     }
 }

@@ -271,4 +271,64 @@ struct QuotaModelsTests {
         #expect(Keychain.delete(service: service) == true)
         #expect(Keychain.read(service: service) == nil)
     }
+
+    @Test("ProviderStatus.primaryUsagePercent respeita janela/modelo principal fixado")
+    func testPrimaryUsagePercentPreferredWindow() {
+        let future = Date().addingTimeInterval(3600)
+        let status = ProviderStatus(
+            provider: .antigravity,
+            state: .healthy,
+            windows: [
+                QuotaWindow(id: "gemini-session", name: "Gemini · Session", usedPercent: 12, resetsAt: future, limitWindowSeconds: 5 * 3600),
+                QuotaWindow(id: "argon-weekly", name: "Gemini 4 Argon · Weekly", usedPercent: 64, resetsAt: future, limitWindowSeconds: 7 * 86_400),
+                QuotaWindow(id: "claude-weekly", name: "Claude & GPT · Weekly", usedPercent: 31, resetsAt: future, limitWindowSeconds: 7 * 86_400)
+            ]
+        )
+
+        #expect(status.primaryUsagePercent(preferredWindowID: nil) == 12.0)
+        #expect(status.primaryUsagePercent(preferredWindowID: "argon-weekly") == 64.0)
+        #expect(status.primaryUsagePercent(preferredWindowID: "Claude & GPT · Weekly") == 31.0)
+        #expect(status.headlineValue(preferredWindowID: "argon-weekly") == "64%")
+    }
+
+    @Test("CopilotUsageService extrai oauth_token do hosts.yml do gh CLI")
+    func testCopilotParseGHHostsToken() {
+        let yaml = """
+        github.com:
+            git_protocol: https
+            users:
+                octocat:
+            oauth_token: gho_exampleToken123456
+        """
+        #expect(CopilotUsageService.parseGHHostsToken(yaml) == "gho_exampleToken123456")
+        #expect(CopilotUsageService.parseGHHostsToken("github.com:\n  git_protocol: ssh\n") == nil)
+    }
+
+    @Test("ClaudeUsageService rejeita payload vazio {} e interpreta Retry-After numérico")
+    func testClaudeEmptyPayloadAndRetryAfter() {
+        let credential = ClaudeCredential(
+            accessToken: "sk-ant-oat01-test",
+            refreshToken: nil,
+            expiresAtMilliseconds: nil,
+            plan: "Claude Max",
+            sourceLabel: "Test",
+            accountDetail: nil,
+            rawJSON: nil
+        )
+        let emptyStatus = ClaudeUsageService.decodeUsage(Data("{}".utf8), credential: credential)
+        #expect(emptyStatus.state.isError == true)
+        #expect(ClaudeUsageService.parseRetryAfter("120") == 120.0)
+        #expect(ClaudeUsageService.parseRetryAfter("   ") == nil)
+    }
+
+    @Test("Todos os 24 provedores possuem ícone oficial vetorial válido em modo template")
+    @MainActor
+    func testAllOfficialBrandIconsValid() {
+        for provider in ProviderType.allCases {
+            let icon = provider.brandIcon
+            #expect(icon.size.width > 0)
+            #expect(icon.size.height > 0)
+            #expect(icon.isTemplate == true)
+        }
+    }
 }

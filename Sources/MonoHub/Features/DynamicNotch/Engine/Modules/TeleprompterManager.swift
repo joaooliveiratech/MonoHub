@@ -102,13 +102,21 @@ final class TeleprompterManager {
         scrollTask?.cancel()
         scrollTask = Task { @MainActor [weak self] in
             var lastTick = Date()
+            var frameCounter = 0
+            var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
             while !Task.isCancelled {
-                let frameDuration: Duration = ProcessInfo.processInfo.isLowPowerModeEnabled
+                if frameCounter % 30 == 0 {
+                    lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                }
+                frameCounter &+= 1
+                let frameDuration: Duration = lowPower
                     ? .milliseconds(33)
                     : .nanoseconds(16_666_667)
                 try? await Task.sleep(for: frameDuration, tolerance: .milliseconds(2))
                 guard let self, self.isPlaying, !Task.isCancelled else { break }
-                if NotchWindowController.shared.isDisplayAsleep {
+                if NotchWindowController.shared.isDisplayAsleep
+                    || AppExclusionManager.shared.isSuppressed
+                    || (NotchPreferences.shared.resolvedActiveTab != .teleprompter && !self.isPinned) {
                     self.pause()
                     break
                 }

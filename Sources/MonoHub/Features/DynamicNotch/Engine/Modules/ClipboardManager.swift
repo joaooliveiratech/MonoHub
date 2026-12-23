@@ -144,28 +144,56 @@ final class ClipboardManager {
 
         monitorTimer?.invalidate()
         startTimer()
-        registerSleepObservers()
+        registerPowerObserver()
     }
 
     func stop() {
         guard isRunning else { return }
         isRunning = false
         stopTimer()
-        unregisterSleepObservers()
+        unregisterPowerObserver()
         isScreenAsleep = false
         isSessionLocked = false
     }
 
+    func syncPollingState() {
+        guard isRunning else { return }
+        let shouldPause = NotchWindowController.shared.isDisplayAsleep || AppExclusionManager.shared.isSuppressed
+        if shouldPause {
+            stopTimer()
+        } else {
+            restartTimerIfNeeded()
+        }
+    }
+
+    private var desiredPollInterval: TimeInterval {
+        ProcessInfo.processInfo.isLowPowerModeEnabled ? 3.5 : 1.5
+    }
+
     private func startTimer() {
-        guard isRunning, !isScreenAsleep, !isSessionLocked, monitorTimer == nil else { return }
-        let timer = Timer(timeInterval: 1.5, repeats: true) { _ in
+        let shouldPause = isScreenAsleep
+            || isSessionLocked
+            || NotchWindowController.shared.isDisplayAsleep
+            || AppExclusionManager.shared.isSuppressed
+        guard isRunning, !shouldPause, monitorTimer == nil else { return }
+        let interval = desiredPollInterval
+        let timer = Timer(timeInterval: interval, repeats: true) { _ in
             MainActor.assumeIsolated {
                 ClipboardManager.shared.pollPasteboard()
             }
         }
-        timer.tolerance = 0.5
+        timer.tolerance = interval * 0.35
         RunLoop.main.add(timer, forMode: .common)
         monitorTimer = timer
+    }
+
+    private func restartTimerIfNeeded() {
+        let interval = desiredPollInterval
+        if let timer = monitorTimer, timer.isValid, abs(timer.timeInterval - interval) < 0.05 {
+            return
+        }
+        stopTimer()
+        startTimer()
     }
 
     private func stopTimer() {
@@ -173,58 +201,26 @@ final class ClipboardManager {
         monitorTimer = nil
     }
 
-    private func registerSleepObservers() {
-        unregisterSleepObservers()
-        let nc = NSWorkspace.shared.notificationCenter
-        let distributed = DistributedNotificationCenter.default()
-
-        sleepObservers.append(nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+    private func registerPowerObserver() {
+        unregisterPowerObserver()
+        sleepObservers.append(NotificationCenter.default.addObserver(
+            forName: Notification.Name.NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.isScreenAsleep = true
-                self?.stopTimer()
-            }
-        })
-        sleepObservers.append(nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.isScreenAsleep = false
-                self?.startTimer()
-            }
-        })
-        sleepObservers.append(nc.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.isSessionLocked = true
-                self?.stopTimer()
-            }
-        })
-        sleepObservers.append(nc.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.isSessionLocked = false
-                self?.startTimer()
-            }
-        })
-        distributedObservers.append(distributed.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.isSessionLocked = true
-                self?.stopTimer()
-            }
-        })
-        distributedObservers.append(distributed.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.isSessionLocked = false
-                self?.startTimer()
+                self?.syncPollingState()
             }
         })
     }
 
-    private func unregisterSleepObservers() {
-        let nc = NSWorkspace.shared.notificationCenter
+    private func unregisterPowerObserver() {
         for observer in sleepObservers {
-            nc.removeObserver(observer)
+            NotificationCenter.default.removeObserver(observer)
         }
         sleepObservers.removeAll()
-        let distributed = DistributedNotificationCenter.default()
         for observer in distributedObservers {
-            distributed.removeObserver(observer)
+            DistributedNotificationCenter.default().removeObserver(observer)
         }
         distributedObservers.removeAll()
     }

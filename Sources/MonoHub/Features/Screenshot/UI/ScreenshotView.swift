@@ -18,10 +18,23 @@ struct ScreenshotView: View {
     @State private var filterText = ""
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                overviewBanner
-                ScreenshotPermissionSection()
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: localized("Screenshots"),
+                subtitle: localized("Region, window, and scrolling capture, annotation editor, local OCR, and screen recording."),
+                systemImage: CaptureRequest.area.iconName,
+                tint: ScreenshotStyle.tint
+            ) {
+                StatusBadge(
+                    permissions.allGranted ? localized("Ready") : localized("Permissions"),
+                    icon: permissions.allGranted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                    color: permissions.allGranted ? .green : .orange
+                )
+            }
+
+            ScrollView {
+                VStack(spacing: 10) {
+                    ScreenshotPermissionSection()
 
                 HubAccordionSection(
                     title: ShotText.sectionGlobalShortcuts,
@@ -76,7 +89,8 @@ struct ScreenshotView: View {
                     ScreenshotPrivacySection()
                 }
             }
-            .padding(20)
+                .padding(20)
+            }
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -111,10 +125,6 @@ struct ScreenshotView: View {
             session.cancel()
             session.clearNotice()
         }
-    }
-
-    private var overviewBanner: some View {
-        AccordionOverviewBanner(title: localized("Screenshots"), systemImage: CaptureRequest.area.iconName, tint: ScreenshotStyle.tint)
     }
 }
 

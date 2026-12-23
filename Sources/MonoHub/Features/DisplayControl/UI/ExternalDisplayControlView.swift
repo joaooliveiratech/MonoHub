@@ -33,6 +33,30 @@ enum DisplayControlSubTab: String, CaseIterable, Identifiable {
         case .layoutEDID: return "memorychip"
         }
     }
+
+    var tint: Color {
+        switch self {
+        case .monitors: return .cyan
+        case .resolutions: return .blue
+        case .colorXDR: return .orange
+        case .virtualScreens: return .purple
+        case .pipStream: return .pink
+        case .layoutEDID: return .teal
+        }
+    }
+}
+
+private enum DisplayControlAccordionID: String, CaseIterable, Identifiable {
+    case globalSettings
+    case displays
+    case advancedTuning
+    case resolutions
+    case colorXDR
+    case virtualScreens
+    case pipStream
+    case layoutEDID
+
+    var id: String { rawValue }
 }
 
 struct ExternalDisplayControlView: View {
@@ -41,8 +65,9 @@ struct ExternalDisplayControlView: View {
     private let pipEngine = DisplayPiPStreamEngine.shared
 
     @State private var selectedTab: DisplayControlSubTab = .monitors
+    @State private var expandedSections: Set<DisplayControlAccordionID> = []
+    @State private var filterText = ""
     @State private var expandedDisplayUUIDs: Set<String> = []
-    @State private var isAdvancedTuningExpanded = false
 
     @State private var selectedDisplayIDForRes: CGDirectDisplayID = 0
     @State private var hiDPIOnlyFilter = true
@@ -69,33 +94,66 @@ struct ExternalDisplayControlView: View {
     @State private var overrideUnlockNightShift = true
     @State private var showFactoryResetConfirmForDisplay: ExternalDisplayDevice?
 
+    private var activeTabSections: Set<DisplayControlAccordionID> {
+        switch selectedTab {
+        case .monitors: return [.globalSettings, .displays, .advancedTuning]
+        case .resolutions: return [.resolutions]
+        case .colorXDR: return [.colorXDR]
+        case .virtualScreens: return [.virtualScreens]
+        case .pipStream: return [.pipStream]
+        case .layoutEDID: return [.layoutEDID]
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            subTabHeader
-            Divider()
+            HubModuleHeader(
+                title: localized("Display Control"),
+                subtitle: localized("Hardware brightness, volume, HiDPI scaling, XDR upscaling, virtual screens, and EDID tools."),
+                systemImage: "display.2",
+                tint: selectedTab.tint
+            ) {
+                HStack(spacing: 8) {
+                    StatusBadge(
+                        preferences.isDDCEnabled ? localized("DDC/CI Active") : localized("DDC/CI Off"),
+                        icon: "display.2",
+                        color: preferences.isDDCEnabled ? .cyan : .secondary
+                    )
+                    Toggle("", isOn: $preferences.isDDCEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+            } bottomBar: {
+                HubTabBar(
+                    tabs: Array(DisplayControlSubTab.allCases),
+                    selection: $selectedTab,
+                    title: \.title,
+                    systemImage: \.systemImage,
+                    tint: \.tint
+                )
+            }
 
             ScrollView {
-                VStack(spacing: 16) {
-                    switch selectedTab {
-                    case .monitors:
-                        globalSettingsBanner
-                        displaysList
-                        advancedTuningSection
-                    case .resolutions:
-                        resolutionsAndHiDPISection
-                    case .colorXDR:
-                        colorAndXDRSection
-                    case .virtualScreens:
-                        virtualScreensSection
-                    case .pipStream:
-                        pipAndTeleprompterSection
-                    case .layoutEDID:
-                        layoutAndEDIDSection
-                    }
+                VStack(spacing: 10) {
+                    activeTabContent
                 }
-                .padding(20)
+                .padding(HubMetrics.pagePadding)
             }
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                let allExpanded = activeTabSections.isSubset(of: expandedSections)
+                AccordionExpandToolbarButton(allExpanded: allExpanded) {
+                    if allExpanded {
+                        expandedSections.subtract(activeTabSections)
+                    } else {
+                        expandedSections.formUnion(activeTabSections)
+                    }
+                }
+            }
+        }
+        .accordionFilter($filterText)
         .onAppear {
             manager.refreshDisplays()
             syncDefaultSelectedDisplays()
@@ -123,6 +181,114 @@ struct ExternalDisplayControlView: View {
         }
     }
 
+    @ViewBuilder
+    private var activeTabContent: some View {
+        switch selectedTab {
+        case .monitors:
+            monitorsTabContent
+        case .resolutions:
+            HubAccordionSection(
+                title: localized("Resolutions & HiDPI"),
+                subtitle: localized("Manage scaled resolutions, HiDPI modes, refresh rates, and favorites."),
+                badgeText: hiDPIOnlyFilter ? "HiDPI" : localized("All"),
+                badgeColor: .blue,
+                systemImage: "aspectratio",
+                tint: .blue,
+                isExpanded: $expandedSections.contains(.resolutions)
+            ) {
+                resolutionsAndHiDPISection
+            }
+        case .colorXDR:
+            HubAccordionSection(
+                title: localized("Color & XDR"),
+                subtitle: localized("XDR/HDR extra brightness upscaling, Kelvin color temperature, and gamma calibration."),
+                badgeText: "XDR",
+                badgeColor: .orange,
+                systemImage: "sun.max.trianglebadge.exclamationmark",
+                tint: .orange,
+                isExpanded: $expandedSections.contains(.colorXDR)
+            ) {
+                colorAndXDRSection
+            }
+        case .virtualScreens:
+            HubAccordionSection(
+                title: localized("Virtual Screens"),
+                subtitle: localized("Create software virtual displays for headless Macs, streaming, or HiDPI mirroring."),
+                badgeText: "\(preferences.virtualScreens.count)",
+                badgeColor: .purple,
+                systemImage: "rectangle.on.rectangle.dashed",
+                tint: .purple,
+                isExpanded: $expandedSections.contains(.virtualScreens)
+            ) {
+                virtualScreensSection
+            }
+        case .pipStream:
+            let hasActiveStreams = !pipEngine.activeStreams.isEmpty
+            HubAccordionSection(
+                title: localized("PiP & Teleprompter"),
+                subtitle: localized("Hardware-accelerated Picture-in-Picture and mirrored teleprompter window stream."),
+                badgeText: hasActiveStreams ? localized("Live") : localized("Idle"),
+                badgeColor: hasActiveStreams ? .green : .secondary,
+                systemImage: "pip",
+                tint: .pink,
+                isExpanded: $expandedSections.contains(.pipStream)
+            ) {
+                pipAndTeleprompterSection
+            }
+        case .layoutEDID:
+            HubAccordionSection(
+                title: localized("Layout & EDID"),
+                subtitle: localized("Protect multi-monitor arrangement anchors and inspect or export EDID overrides."),
+                badgeText: "EDID",
+                badgeColor: .teal,
+                systemImage: "memorychip",
+                tint: .teal,
+                isExpanded: $expandedSections.contains(.layoutEDID)
+            ) {
+                layoutAndEDIDSection
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var monitorsTabContent: some View {
+        HubAccordionSection(
+            title: localized("External Display Control (DDC/CI)"),
+            subtitle: localized("Hardware brightness, volume, and contrast control via HDMI, DisplayPort, and Thunderbolt."),
+            badgeText: preferences.isDDCEnabled ? localized("Enabled") : localized("Disabled"),
+            badgeColor: preferences.isDDCEnabled ? .cyan : .secondary,
+            systemImage: "display.2",
+            tint: .cyan,
+            isExpanded: $expandedSections.contains(.globalSettings)
+        ) {
+            globalSettingsBanner
+        }
+
+        HubAccordionSection(
+            title: localized("Connected Displays"),
+            subtitle: localized("Per-display hardware brightness, contrast, volume, input source, and blackout controls."),
+            badgeText: "\(manager.displays.count)",
+            badgeColor: .blue,
+            systemImage: "macbook.and.visionpro",
+            tint: .blue,
+            isExpanded: $expandedSections.contains(.displays)
+        ) {
+            displaysList
+        }
+
+        HubAccordionSection(
+            title: localized("Advanced DDC/CI Protocol Tuning"),
+            subtitle: localized("I2C write delay, read response wait, packet retries, and startup behavior."),
+            badgeText: "\(preferences.ddcWriteSleepMs) ms",
+            badgeColor: .orange,
+            systemImage: "wrench.and.screwdriver.fill",
+            tint: .orange,
+            isExpanded: $expandedSections.contains(.advancedTuning)
+        ) {
+            advancedTuningSection
+        }
+    }
+
     private func syncDefaultSelectedDisplays() {
         if let first = manager.displays.first {
             if selectedDisplayIDForRes == 0 || !manager.displays.contains(where: { $0.id == selectedDisplayIDForRes }) {
@@ -135,43 +301,6 @@ struct ExternalDisplayControlView: View {
                 selectedDisplayIDForEDID = first.id
             }
         }
-    }
-
-    private var subTabHeader: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(DisplayControlSubTab.allCases) { tab in
-                    let isSelected = selectedTab == tab
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            selectedTab = tab
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: tab.systemImage)
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(tab.title)
-                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            Capsule()
-                                .fill(isSelected ? Color.cyan.opacity(0.18) : Color.primary.opacity(0.05))
-                        )
-                        .overlay(
-                            Capsule()
-                                .stroke(isSelected ? Color.cyan.opacity(0.5) : Color.clear, lineWidth: 1)
-                        )
-                        .foregroundStyle(isSelected ? Color.cyan : Color.primary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 10)
-        }
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
     }
 
     private var globalSettingsBanner: some View {
@@ -767,101 +896,70 @@ struct ExternalDisplayControlView: View {
     }
 
     private var advancedTuningSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Button {
-                isAdvancedTuningExpanded.toggle()
-            } label: {
-                HStack {
-                    Image(systemName: "wrench.and.screwdriver.fill")
-                        .foregroundStyle(.orange)
-                    Text(localized("Advanced DDC/CI Protocol Tuning (BetterDisplay Pro)"))
-                        .font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Image(systemName: isAdvancedTuningExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(localized("DDC Write Delay: %d ms", preferences.ddcWriteSleepMs))
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text(localized("Pause between consecutive I2C write packets. Lower is faster; higher improves compatibility."))
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                Spacer()
+                Slider(
+                    value: Binding(
+                        get: { Double(preferences.ddcWriteSleepMs) },
+                        set: { preferences.ddcWriteSleepMs = Int($0) }
+                    ),
+                    in: 5...100,
+                    step: 5
+                )
+                .frame(width: 180)
             }
-            .buttonStyle(.plain)
 
-            if isAdvancedTuningExpanded {
-                Divider()
-
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(localized("DDC Write Delay: %d ms", preferences.ddcWriteSleepMs))
-                                .font(.system(size: 12.5, weight: .medium))
-                            Text(localized("Pause between consecutive I2C write packets. Lower is faster; higher improves compatibility."))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Slider(
-                            value: Binding(
-                                get: { Double(preferences.ddcWriteSleepMs) },
-                                set: { preferences.ddcWriteSleepMs = Int($0) }
-                            ),
-                            in: 5...100,
-                            step: 5
-                        )
-                        .frame(width: 180)
-                    }
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(localized("DDC Read Response Wait: %d ms", preferences.ddcReadSleepMs))
-                                .font(.system(size: 12.5, weight: .medium))
-                            Text(localized("Time given to monitor microcontroller to prepare reply buffer."))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Slider(
-                            value: Binding(
-                                get: { Double(preferences.ddcReadSleepMs) },
-                                set: { preferences.ddcReadSleepMs = Int($0) }
-                            ),
-                            in: 10...150,
-                            step: 5
-                        )
-                        .frame(width: 180)
-                    }
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(localized("I2C Packet Retry Count: %d", preferences.ddcRetryAttempts))
-                                .font(.system(size: 12.5, weight: .medium))
-                            Text(localized("Number of retry attempts if communication packet fails or times out."))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Stepper("\(preferences.ddcRetryAttempts)", value: $preferences.ddcRetryAttempts, in: 1...5)
-                            .frame(width: 120)
-                    }
-
-                    Divider()
-
-                    Toggle(localized("Read hardware values on app startup and monitor connect"), isOn: $preferences.readOnStartup)
-                        .font(.system(size: 12.5))
-                        .toggleStyle(.checkbox)
-
-                    Toggle(localized("Auto-blackout built-in screen when external monitor connects"), isOn: $preferences.autoBlackoutBuiltInOnExternal)
-                        .font(.system(size: 12.5))
-                        .toggleStyle(.checkbox)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(localized("DDC Read Response Wait: %d ms", preferences.ddcReadSleepMs))
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text(localized("Time given to monitor microcontroller to prepare reply buffer."))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
+                Spacer()
+                Slider(
+                    value: Binding(
+                        get: { Double(preferences.ddcReadSleepMs) },
+                        set: { preferences.ddcReadSleepMs = Int($0) }
+                    ),
+                    in: 10...150,
+                    step: 5
+                )
+                .frame(width: 180)
             }
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(localized("I2C Packet Retry Count: %d", preferences.ddcRetryAttempts))
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text(localized("Number of retry attempts if communication packet fails or times out."))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Stepper("\(preferences.ddcRetryAttempts)", value: $preferences.ddcRetryAttempts, in: 1...5)
+                    .frame(width: 120)
+            }
+
+            Divider()
+
+            Toggle(localized("Read hardware values on app startup and monitor connect"), isOn: $preferences.readOnStartup)
+                .font(.system(size: 12.5))
+                .toggleStyle(.checkbox)
+
+            Toggle(localized("Auto-blackout built-in screen when external monitor connects"), isOn: $preferences.autoBlackoutBuiltInOnExternal)
+                .font(.system(size: 12.5))
+                .toggleStyle(.checkbox)
         }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.45))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
-        )
     }
 
     private var resolutionsAndHiDPISection: some View {

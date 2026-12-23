@@ -19,6 +19,7 @@ final class TimerManager {
     @ObservationIgnored private var anchorDate: Date?
     @ObservationIgnored private var anchorRemaining: TimeInterval = 0
     @ObservationIgnored private var anchorElapsed: TimeInterval = 0
+    @ObservationIgnored private var isSuspendedForSleep = false
     @ObservationIgnored private var completionResetTask: Task<Void, Never>?
 
     private init() {
@@ -143,6 +144,33 @@ final class TimerManager {
         pause()
     }
 
+    func handleDisplaySleep(_ asleep: Bool) {
+        guard isSuspendedForSleep != asleep else { return }
+        isSuspendedForSleep = asleep
+        guard model.isRunning else { return }
+        if asleep {
+            tick()
+            ticker?.invalidate()
+            ticker = nil
+            if model.isRunning, model.mode != .stopwatch, model.remainingSeconds > 0 {
+                let fireDate = Date().addingTimeInterval(model.remainingSeconds)
+                let timer = Timer(fire: fireDate, interval: 0, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.tick()
+                    }
+                }
+                timer.tolerance = 0.5
+                RunLoop.main.add(timer, forMode: .common)
+                ticker = timer
+            }
+        } else {
+            tick()
+            if model.isRunning {
+                rebaseAnchor()
+            }
+        }
+    }
+
     private func syncFocus() {
         let active = model.isRunning && model.mode == .pomodoro && model.pomodoroPhase == .focus
         FocusController.shared.setActive(active)
@@ -154,6 +182,19 @@ final class TimerManager {
         anchorDate = now
         anchorRemaining = model.remainingSeconds
         anchorElapsed = model.elapsedTime
+        if isSuspendedForSleep {
+            if model.mode != .stopwatch, model.remainingSeconds > 0 {
+                let timer = Timer(fire: now.addingTimeInterval(model.remainingSeconds), interval: 0, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.tick()
+                    }
+                }
+                timer.tolerance = 0.5
+                RunLoop.main.add(timer, forMode: .common)
+                ticker = timer
+            }
+            return
+        }
         let timer = Timer(fire: now.addingTimeInterval(1), interval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.tick()

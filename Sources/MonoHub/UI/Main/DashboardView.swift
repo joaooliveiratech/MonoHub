@@ -111,6 +111,13 @@ struct DashboardView: View {
             return extCount == 1
                 ? localized("1 external display connected")
                 : localized("%d external displays connected", extCount)
+        case .liveWallpaper:
+            let engine = WallpaperEngine.shared
+            let active = engine.wallpaper(for: engine.defaultWallpaperID)?.title ?? localized("Metal Shaders")
+            let decision = engine.displayDecisions.values.first
+            return decision?.shouldPlay == false
+                ? "\(active) • \(decision?.reason.label ?? localized("Paused"))"
+                : active
         }
     }
 

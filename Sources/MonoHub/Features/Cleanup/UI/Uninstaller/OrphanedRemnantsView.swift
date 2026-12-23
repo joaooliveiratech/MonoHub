@@ -7,6 +7,7 @@ struct OrphanedRemnantsView: View {
     @State private var scanRequest: UUID?
     @State private var searchText = ""
     @State private var selectedCategory: RemnantCategory?
+    @State private var deletePermanently = false
     @State private var sortOrder = [KeyPathComparator(\OrphanItem.size, order: .reverse)]
 
     init() {}
@@ -43,6 +44,12 @@ struct OrphanedRemnantsView: View {
                             }
                         }
                         .frame(width: 170)
+                    }
+                    ToolbarItem(placement: .automatic) {
+                        Toggle(isOn: $deletePermanently) {
+                            Label(localized("Permanent delete"), systemImage: "trash.slash")
+                        }
+                        .help(localized("Permanently remove stubborn remnants instead of moving them to the Trash"))
                     }
                     ToolbarItem(placement: .automatic) {
                         Menu {
@@ -87,7 +94,11 @@ struct OrphanedRemnantsView: View {
             .onChange(of: sortOrder) { _, newOrder in
                 model.sort(using: newOrder)
             }
-            .cleanupRemovalFlow(model, title: localized("Remove orphaned remnants?"), actionTitle: localized("Remove"))
+            .cleanupRemovalFlow(
+                model,
+                title: deletePermanently ? localized("Permanently delete orphaned remnants?") : localized("Remove orphaned remnants?"),
+                actionTitle: deletePermanently ? localized("Delete Permanently") : localized("Remove")
+            )
     }
 
     @ViewBuilder
@@ -167,10 +178,15 @@ struct OrphanedRemnantsView: View {
                 totalCount: visible.count,
                 selectedCount: selectedVisible.count,
                 selectedBytes: selectedVisible.reduce(0) { $0 + $1.size },
-                actionTitle: localized("Remove…"),
+                actionTitle: deletePermanently ? localized("Delete Permanently…") : localized("Remove…"),
                 isBusy: model.isRemoving,
                 onToggleAll: { model.setSelection($0, for: visible) },
-                onAction: { model.requestRemoval(selectedVisible) }
+                onAction: {
+                    model.requestRemoval(
+                        selectedVisible,
+                        deletionMode: deletePermanently ? .deletePermanently : nil
+                    )
+                }
             )
         }
     }

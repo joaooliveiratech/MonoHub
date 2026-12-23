@@ -23,13 +23,25 @@ struct MenuBarConfigView: View {
     init() {}
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                overviewBanner
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: localized("Menu Bar"),
+                subtitle: localized("Click any section below to expand only what you want to configure."),
+                systemImage: "menubar.rectangle",
+                tint: .blue
+            ) {
+                StatusBadge(
+                    prefs.isMenuBarEnabled ? localized("Enabled") : localized("Disabled"),
+                    icon: "menubar.rectangle",
+                    color: prefs.isMenuBarEnabled ? .green : .secondary
+                )
+            }
 
-                if prefs.isMenuBarEnabled && !prefs.orderedEnabledModules.isEmpty {
-                    livePreviewCard
-                }
+            ScrollView {
+                VStack(spacing: 10) {
+                    if prefs.isMenuBarEnabled && !prefs.orderedEnabledModules.isEmpty {
+                        livePreviewCard
+                    }
 
                 HubAccordionSection(
                     title: localized("General"),
@@ -91,7 +103,8 @@ struct MenuBarConfigView: View {
                     processesSection
                 }
             }
-            .padding(20)
+                .padding(20)
+            }
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -100,10 +113,6 @@ struct MenuBarConfigView: View {
         }
         .accordionFilter($filterText)
         .id(PreferencesManager.shared.language)
-    }
-
-    private var overviewBanner: some View {
-        AccordionOverviewBanner(title: localized("Menu Bar"), systemImage: "menubar.rectangle", tint: .blue)
     }
 
     private var livePreviewCard: some View {

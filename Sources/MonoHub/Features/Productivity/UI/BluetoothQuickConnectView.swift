@@ -2,23 +2,98 @@ import SwiftUI
 import AppKit
 import CoreAudio
 
+private enum BluetoothQuickConnectSectionID: String, CaseIterable, Identifiable {
+    case audioRouting
+    case hotkey
+    case pairedDevices
+
+    var id: String { rawValue }
+}
+
 struct BluetoothQuickConnectView: View {
     @Bindable private var quickManager = BluetoothQuickConnectManager.shared
     @Bindable private var audioManager = AudioDeviceManager.shared
     private let btManager = BluetoothManager.shared
 
+    @State private var expandedSections: Set<BluetoothQuickConnectSectionID> = []
+    @State private var filterText = ""
+
     init() {}
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                quickConnectCard
-                audioRoutingCard
-                hotkeySettingsCard
-                pairedDevicesListCard
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: localized("Bluetooth Quick Connect"),
+                subtitle: localized("One-tap Bluetooth connection with automatic CoreAudio output and microphone routing."),
+                systemImage: "antenna.radiowaves.left.and.right",
+                tint: .blue
+            ) {
+                HStack(spacing: 8) {
+                    if let favName = quickManager.favoriteDeviceName {
+                        StatusBadge(favName, icon: "headphones", color: .blue)
+                    }
+                    Button {
+                        quickManager.toggleQuickConnection()
+                    } label: {
+                        Label(localized("Toggle (⌥ B)"), systemImage: "bolt.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+                    .controlSize(.regular)
+                    .disabled(quickManager.isConnecting)
+                    .fixedSize()
+                }
             }
-            .padding(20)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    quickConnectCard
+
+                    HubAccordionSection(
+                        title: localized("Automatic Audio Routing"),
+                        subtitle: localized("Switch CoreAudio output and keep MacBook microphone active when headphones connect."),
+                        badgeText: localized("CoreAudio"),
+                        badgeColor: .cyan,
+                        systemImage: "hifispeaker.and.homepod.fill",
+                        tint: .cyan,
+                        isExpanded: $expandedSections.contains(.audioRouting)
+                    ) {
+                        audioRoutingCard
+                    }
+
+                    HubAccordionSection(
+                        title: localized("Global Hotkey & Behavior"),
+                        subtitle: localized("Configure the system-wide keyboard shortcut and notification feedback."),
+                        badgeText: "⌥ B",
+                        badgeColor: .purple,
+                        systemImage: "keyboard.fill",
+                        tint: .purple,
+                        isExpanded: $expandedSections.contains(.hotkey)
+                    ) {
+                        hotkeySettingsCard
+                    }
+
+                    HubAccordionSection(
+                        title: localized("Paired Bluetooth Devices"),
+                        subtitle: localized("Select your favorite quick-connect device and inspect battery status."),
+                        badgeText: "\(btManager.allDevices.count)",
+                        badgeColor: .blue,
+                        systemImage: "wave.3.right.circle.fill",
+                        tint: .blue,
+                        isExpanded: $expandedSections.contains(.pairedDevices)
+                    ) {
+                        pairedDevicesListCard
+                    }
+                }
+                .padding(HubMetrics.pagePadding)
+            }
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                AccordionExpandToolbarButton(expandedSections: $expandedSections)
+            }
+        }
+        .accordionFilter($filterText)
         .onAppear {
             btManager.refreshDevices(includeProfiler: true)
             audioManager.refreshDevices()

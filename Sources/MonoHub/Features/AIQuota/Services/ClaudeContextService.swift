@@ -31,6 +31,8 @@ public actor ClaudeContextService {
 
     private let fileManager = FileManager.default
     private let projectsURL: URL
+    private var projectNameCache: [String: String] = [:]
+    private var sessionCache: [String: (modified: Date, session: ClaudeContextSession)] = [:]
 
     private init() {
         let home = fileManager.homeDirectoryForCurrentUser
@@ -53,7 +55,14 @@ public actor ClaudeContextService {
             guard isDir else { continue }
 
             let rawName = dir.lastPathComponent
-            let projectName = Self.cleanProjectName(rawName)
+            let projectName: String
+            if let cached = projectNameCache[rawName] {
+                projectName = cached
+            } else {
+                let resolved = Self.cleanProjectName(rawName)
+                projectNameCache[rawName] = resolved
+                projectName = resolved
+            }
 
             guard let files = try? fileManager.contentsOfDirectory(
                 at: dir,
@@ -72,10 +81,22 @@ public actor ClaudeContextService {
 
         var results: [ClaudeContextSession] = []
         for candidate in candidateFiles.prefix(limit * 2) {
+            let key = candidate.url.path(percentEncoded: false)
+            if let cached = sessionCache[key], cached.modified == candidate.modified {
+                results.append(cached.session)
+                if results.count >= limit { break }
+                continue
+            }
             if let session = Self.parseSession(fileURL: candidate.url, modified: candidate.modified, projectName: candidate.project) {
+                sessionCache[key] = (candidate.modified, session)
                 results.append(session)
                 if results.count >= limit { break }
             }
+        }
+
+        if sessionCache.count > 40 {
+            let keep = Set(results.map(\.sessionId))
+            sessionCache = sessionCache.filter { keep.contains($0.value.session.sessionId) }
         }
 
         return results
@@ -204,7 +225,13 @@ public actor ClaudeContextService {
                     continue
                 }
 
-                if lastPrompt == nil, let prompt = json["lastPrompt"] as? String, !prompt.isEmpty {
+                if json["isSidechain"] as? Bool == true {
+                    continue
+                }
+
+                if lastPrompt == nil,
+                   let prompt = (json["lastPrompt"] as? String) ?? (json["last-prompt"] as? String),
+                   !prompt.isEmpty {
                     lastPrompt = prompt
                 }
 

@@ -63,6 +63,8 @@ struct MainWindowView: View {
             BatteryHealthView()
         case .displayControl:
             ExternalDisplayControlView()
+        case .liveWallpaper:
+            LiveWallpaperView()
         case .menuBar:
             MenuBarConfigView()
         case .aiQuota:

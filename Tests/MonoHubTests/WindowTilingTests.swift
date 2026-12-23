@@ -256,16 +256,26 @@ struct ShortcutTests {
         #expect(shortcuts.allSatisfy { $0.isValidGlobalShortcut })
     }
 
-    @Test("Assigning a used shortcut moves it from the previous action")
-    func conflictingShortcutMoves() {
+    @Test("Assigning a used shortcut shares it with existing actions for cycling")
+    func sharedShortcutAssignsToMultipleActions() {
         let prefs = makePreferences()
-        let leftHalf = WindowAction.leftHalf.defaultShortcut!
+        let maximizeShortcut = WindowAction.maximize.defaultShortcut!
 
-        let displaced = prefs.setShortcut(leftHalf, for: .center)
+        let partners = prefs.setShortcut(maximizeShortcut, for: .almostMaximize)
 
-        #expect(displaced == .leftHalf)
-        #expect(prefs.shortcut(for: .center) == leftHalf)
-        #expect(prefs.shortcut(for: .leftHalf) == nil)
+        #expect(partners == [.maximize])
+        #expect(prefs.shortcut(for: .maximize) == maximizeShortcut)
+        #expect(prefs.shortcut(for: .almostMaximize) == maximizeShortcut)
+        #expect(prefs.actions(using: maximizeShortcut) == [.maximize, .almostMaximize])
+        #expect(prefs.sharedPartners(for: .maximize) == [.almostMaximize])
+        #expect(prefs.sharedPartners(for: .almostMaximize) == [.maximize])
+        #expect(prefs.sharedShortcutCount == 1)
+
+        // Clearing one action leaves its partner intact
+        prefs.setShortcut(nil, for: .almostMaximize)
+        #expect(prefs.shortcut(for: .almostMaximize) == nil)
+        #expect(prefs.shortcut(for: .maximize) == maximizeShortcut)
+        #expect(prefs.sharedShortcutCount == 0)
     }
 
     @Test("Assigning the default shortcut drops the custom override")
@@ -402,10 +412,14 @@ struct TileFeatureTests {
         #expect(withoutMargin == screen.visibleBounds)
     }
 
-    @Test("Almost Maximize and step follow options")
+    @Test("Almost Maximize centers horizontally with full usable height")
     func configurableSizes() {
         let almost = TileCalculation.calculate(action: .almostMaximize, screen: screen, currentFrame: .zero, options: TileOptions(almostMaximizeRatio: 0.8))
         #expect(abs(almost.width - 1920 * 0.8) < 0.01)
+        #expect(abs(almost.minX - 1920 * 0.1) < 0.01)
+        #expect(almost.minY == screen.visibleBounds.minY)
+        #expect(almost.height == screen.visibleBounds.height)
+        #expect(almost.maxY == screen.visibleBounds.maxY)
 
         let window = CGRect(x: 500, y: 300, width: 800, height: 600)
         let moved = TileCalculation.calculate(action: .moveRight, screen: screen, currentFrame: window, options: TileOptions(step: 120))
@@ -469,7 +483,8 @@ struct TileFeatureTests {
         #expect(prefs.repeatBehavior == .cycleSizes)
         #expect(prefs.shortcut(for: .center) == WindowAction.center.defaultShortcut)
         #expect(prefs.shortcut(for: .leftHalf) == duplicate)
-        #expect(prefs.shortcut(for: .maximize) == nil)
+        #expect(prefs.shortcut(for: .maximize) == duplicate)
+        #expect(prefs.actions(using: duplicate) == [.leftHalf, .maximize])
         #expect(prefs.excludedBundleIdentifiers == ["com.example.app"])
     }
 
@@ -866,5 +881,132 @@ struct SmartFocusQueueTests {
     func releaseFocusQueuePanel() {
         FocusQueuePanel.release()
         FocusQueuePanel.release()
+    }
+}
+
+@Suite("Window Tiling Shared Shortcut Cycling")
+@MainActor
+struct SharedShortcutCyclingTests {
+    let screen = ScreenLayout(
+        bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+        visibleBounds: CGRect(x: 0, y: 25, width: 1920, height: 1055)
+    )
+
+    let options = TileOptions(margin: 0, gap: 0, step: 50, almostMaximizeRatio: 0.9, marginOnMaximize: true)
+
+    @Test("Toggles back and forth between Maximize and Almost Maximize")
+    func togglesBetweenMaximizeAndAlmostMaximize() {
+        let actions: [WindowAction] = [.maximize, .almostMaximize]
+        let randomFrame = CGRect(x: 200, y: 200, width: 800, height: 600)
+
+        // 1st press on untiled window -> Maximize
+        let first = SharedShortcutResolver.nextAction(
+            from: actions,
+            currentFrame: randomFrame,
+            screen: screen,
+            options: options
+        )
+        #expect(first == .maximize)
+
+        let maximizedFrame = TileCalculation.calculate(action: .maximize, screen: screen, currentFrame: randomFrame, options: options)
+
+        // 2nd press while maximized -> Almost Maximize
+        let second = SharedShortcutResolver.nextAction(
+            from: actions,
+            currentFrame: maximizedFrame,
+            screen: screen,
+            options: options,
+            lastAction: .maximize,
+            sameWindow: true
+        )
+        #expect(second == .almostMaximize)
+
+        let almostFrame = TileCalculation.calculate(action: .almostMaximize, screen: screen, currentFrame: maximizedFrame, options: options)
+
+        // 3rd press while almost maximized -> back to Maximize
+        let third = SharedShortcutResolver.nextAction(
+            from: actions,
+            currentFrame: almostFrame,
+            screen: screen,
+            options: options,
+            lastAction: .almostMaximize,
+            sameWindow: true
+        )
+        #expect(third == .maximize)
+    }
+
+    @Test("State-aware toggle on a different window already maximized jumps straight to Almost Maximize")
+    func stateAwareToggleOnDifferentWindow() {
+        let actions: [WindowAction] = [.maximize, .almostMaximize]
+        let maximizedFrame = TileCalculation.calculate(action: .maximize, screen: screen, currentFrame: .zero, options: options)
+
+        let next = SharedShortcutResolver.nextAction(
+            from: actions,
+            currentFrame: maximizedFrame,
+            screen: screen,
+            options: options,
+            lastAction: nil,
+            sameWindow: false
+        )
+        #expect(next == .almostMaximize)
+    }
+
+    @Test("Three-action shared shortcut cycles through all three states and wraps around")
+    func threeWayCycle() {
+        let actions: [WindowAction] = [.firstThird, .centerThird, .lastThird]
+        let f1 = TileCalculation.calculate(action: .firstThird, screen: screen, currentFrame: .zero, options: options)
+        let f2 = TileCalculation.calculate(action: .centerThird, screen: screen, currentFrame: .zero, options: options)
+        let f3 = TileCalculation.calculate(action: .lastThird, screen: screen, currentFrame: .zero, options: options)
+
+        #expect(SharedShortcutResolver.nextAction(from: actions, currentFrame: f1, screen: screen, options: options, lastAction: .firstThird, sameWindow: true) == .centerThird)
+        #expect(SharedShortcutResolver.nextAction(from: actions, currentFrame: f2, screen: screen, options: options, lastAction: .centerThird, sameWindow: true) == .lastThird)
+        #expect(SharedShortcutResolver.nextAction(from: actions, currentFrame: f3, screen: screen, options: options, lastAction: .lastThird, sameWindow: true) == .firstThird)
+    }
+
+    @Test("Non-geometric actions like Restore still toggle cleanly on the same window")
+    func nonGeometricToggle() {
+        let actions: [WindowAction] = [.maximize, .restore]
+        let originalFrame = CGRect(x: 150, y: 150, width: 900, height: 650)
+        let maximizedFrame = TileCalculation.calculate(action: .maximize, screen: screen, currentFrame: originalFrame, options: options)
+
+        #expect(SharedShortcutResolver.nextAction(from: actions, currentFrame: maximizedFrame, screen: screen, options: options, lastAction: .maximize, sameWindow: true) == .restore)
+        #expect(SharedShortcutResolver.nextAction(from: actions, currentFrame: originalFrame, screen: screen, options: options, lastAction: .restore, sameWindow: true) == .maximize)
+    }
+
+    @Test("Backup export and import preserve shared shortcuts")
+    func backupPreservesSharedShortcuts() throws {
+        let suiteSource = "com.antigravity.monohub.tests.tile.shared.source"
+        let suiteTarget = "com.antigravity.monohub.tests.tile.shared.target"
+        let sourceDefaults = UserDefaults(suiteName: suiteSource)!
+        let targetDefaults = UserDefaults(suiteName: suiteTarget)!
+        sourceDefaults.removePersistentDomain(forName: suiteSource)
+        targetDefaults.removePersistentDomain(forName: suiteTarget)
+        defer {
+            sourceDefaults.removePersistentDomain(forName: suiteSource)
+            targetDefaults.removePersistentDomain(forName: suiteTarget)
+        }
+
+        let source = TilePreferencesManager(defaults: sourceDefaults)
+        let sharedCombo = ShortcutKey(kVK_Return, .optionShift)
+        source.setShortcut(sharedCombo, for: .maximize)
+        source.setShortcut(sharedCombo, for: .almostMaximize)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("monohub-shared-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try SettingsBackup.export(source, to: url)
+
+        let target = TilePreferencesManager(defaults: targetDefaults)
+        try SettingsBackup.importSettings(into: target, from: url)
+
+        #expect(target.actions(using: sharedCombo) == [.maximize, .almostMaximize])
+        #expect(target.sharedShortcutCount == 1)
+    }
+
+    @Test("Sleep and lock suspension while inactive is a safe no-op")
+    func powerSuspensionWhileInactive() {
+        #expect(!TilingFeature.isActive)
+        TilingFeature.suspendForSleepOrLock()
+        TilingFeature.resumeFromSleepOrLock()
+        #expect(!TilingFeature.isSuspendedForPower)
     }
 }

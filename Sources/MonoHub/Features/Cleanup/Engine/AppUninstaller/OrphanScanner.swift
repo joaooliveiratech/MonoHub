@@ -238,19 +238,19 @@ nonisolated enum OrphanScanner {
         "sg", "au", "nz", "ca", "us", "eu", "edu", "gov", "mil", "int", "info", "biz", "name",
         "mobi", "asia", "cat", "coop", "jobs", "museum", "tel", "travel", "id", "in", "pl", "cz",
         "at", "be", "ie", "il", "mx", "ar", "cl", "za", "tr", "ua", "gr", "hu", "ro", "bg", "hr",
-        "rs", "sk", "si", "lt", "lv", "ee", "design", "studio", "software", "cloud", " digital",
+        "rs", "sk", "si", "lt", "lv", "ee", "design", "studio", "software", "cloud",
         "digital", "systems", "solutions", "team", "codes", "run", "build", "page", "site", "online",
         "store", "shop", "space", "fun", "live", "life", "world", "today", "network", "media", "one"
     ]
 
     private static let protectedGenericNames: Set<String> = [
         "accounts", "addressbook", "adobe", "amsdatamigratortool", "animoji", "antigravity", "apple",
-        "application support", "arfilecache", "askpermission", "assistant", "audio", "audiodsp",
+        "appintents", "application support", "arfilecache", "askpermission", "assistant", "audio", "audiodsp",
         "autosave information", "avatarkit", "baseband", "biome", "bluetooth", "bun", "byhost",
         "caches", "callhistorydb", "callhistorytransactions", "cargo", "categories", "cef",
         "chromium", "chronod", "claude", "claude-cli-nodejs", "clouddocs", "cloudkit",
         "cloudphotolibrary", "cocoapods", "code", "colorpickers", "colorsync", "compositorservices",
-        "configurator", "containermanagerd", "containers", "contextstoreagent", "controlcenter",
+        "configurator", "containermanager", "containermanagerd", "containers", "contextstoreagent", "continuitycapture", "controlcenter",
         "cookies", "coreaccessories", "coreanalytics", "coreaudio", "coreavc", "corebluetooth",
         "corebrightness", "coredata", "coreduet", "corefollowup", "corehaptics", "coreidv",
         "corelocation", "coremedia", "coreml", "coremotion", "corerecipients", "coreservices",
@@ -258,23 +258,24 @@ nonisolated enum OrphanScanner {
         "coreutils", "corevideo", "corewlan", "crashreporter", "cryptokit", "csdevkit", "cursor",
         "daemon", "data", "databases", "default", "developer", "devicecheck", "diagnosticreports",
         "diagnostics_agent", "differentialprivacy", "diskimages", "displayservices", "dmd",
-        "docker", "dock", "donotdisturb", "dotnet", "duetexpertd", "electron", "energymodes",
+        "docker", "dock", "donotdisturb", "dotnet", "duetexpertd", "electron", "emoji", "energymodes",
         "ensemble", "exposurenotification", "extensionkit", "facetime", "familycircle",
-        "familycircled", "featureflags", "feedback", "fileprovider", "fileproviderd", "finder",
-        "findmy", "fitness", "focus", "fontcollections", "fontregistry", "fonts", "frameworks",
-        "frontboard", "gamecenter", "gamecontroller", "gamekit", "games", "geod", "geoservices",
+        "familycircled", "familycontrols", "featureflags", "feedback", "fileprovider", "fileproviderd", "finder",
+        "findmy", "fitness", "focus", "fontcollections", "fontregistry", "fonts", "foundationmodels", "frameworks",
+        "frontboard", "gamecenter", "gamecontroller", "gamekit", "gamemode", "gameoverlay", "games",
+        "generativemodels", "genmoji", "geod", "geoservices",
         "git", "github", "go", "go-build", "google", "gradle", "group containers", "health",
         "healthkit", "hearing", "help", "helper", "home", "homed", "homeenergyd", "homekit",
         "homebrew", "httpstorages", "icdd", "icloud", "identityservices", "ids", "imagent",
-        "imageloader", "imcore", "imtransferagent", "inputmethodkit", "installcoordination",
-        "intelligence", "intelligenceflow", "intelligenceplatform", "intents", "iosurface",
+        "imageloader", "imageplayground", "imcore", "imtransferagent", "inputmethodkit", "installcoordination",
+        "intelligence", "intelligenceflow", "intelligenceplatform", "intents", "iosurface", "iphonemirroring",
         "isolatedstorage", "itunes", "itunescloud", "jetbrains", "jetpackresourcebundles", "jna",
         "journal", "kbd", "keychains", "keyboard", "knowledge", "knowledge-agent",
-        "knowledgestorage", "language", "launchagents", "launchdaemons", "launchservices", "llvm",
+        "knowledgestorage", "language", "launchagents", "launchdaemons", "launchservices", "linkpresentation", "liquidglass", "liveactivities", "llvm",
         "localauthentication", "localizationswitcherd", "locationaccessstored", "locationd",
         "lockdownmode", "loginwindow", "logs", "lsmimagecache", "mail", "managedconfiguration",
         "managedsettings", "mapkit", "maps", "mediaanalysis", "mediaanalysisd", "mediaremote",
-        "mediaservices", "mediastream", "memorymaintenance", "messages", "metadata", "metal",
+        "mediaservices", "mediastream", "memoji", "memorymaintenance", "messages", "metadata", "metal",
         "metalkit", "metalperformanceshaders", "metrickit", "microsoft", "microsoft devdiv", "midi",
         "mlcompute", "mobileactivation", "mobileasset", "mobilebackup", "mobilecontainers",
         "mobiledocuments", "mobileinstallation", "mobilekeybag", "mobilesync", "mobiletimer",
@@ -287,24 +288,24 @@ nonisolated enum OrphanScanner {
         "pasteboard", "pbs", "pdfkit", "pencilkit", "people", "personalization", "photoanalysis",
         "photolibrary", "photos", "pip", "pipx", "playwright", "pnpm", "podcasts", "powerlog",
         "powermanagement", "preferences", "preview", "printers", "printkit", "privacy",
-        "privacypreservingmeasurement", "proactive", "proactiveeventtracker",
+        "privacypreservingmeasurement", "privatecloudcompute", "proactive", "proactiveeventtracker",
         "protectedcloudstorage", "proximity", "puppeteer", "pushkit", "python", "quartz",
         "quicklook", "quicklookthumbnailing", "rapport", "realitykit", "refsrcsymbols",
         "reminders", "replaykit", "ruby", "runningboard", "rust", "rustup", "safari",
         "safarishared", "safetykit", "sandbox", "saved application state", "scenekit",
         "screencapture", "screencapturekit", "screensavers", "screentime", "search", "searchparty",
-        "security", "securityd", "sensorkit", "sentry", "sentrycrash", "sequoia", "services",
+        "security", "securityd", "sensitivecontentanalysis", "sensorkit", "sentry", "sentrycrash", "sequoia", "services",
         "settings", "setupassistant", "shared", "sharedfilelist", "sharedfilelistd", "sharekit",
-        "sharesheet", "sharing", "shazamkit", "shortcuts", "siri", "sirientitycache", "sirikit",
+        "sharesheet", "sharing", "shazamkit", "shortcuts", "siri", "sirientitycache", "siriintelligence", "sirikit",
         "siritts", "sirittsservice", "siriuifoundation", "skylight", "sleep", "smartcardservices",
         "social", "softwareupdate", "soundanalysis", "speech", "speechrecognition", "spelling",
-        "splashboard", "spotlight", "spritekit", "staged", "statuskit", "stocks", "storekit",
+        "splashboard", "spotlight", "spotlightknowledge", "spritekit", "staged", "statuskit", "stickers", "stocks", "storekit",
         "studentd", "suggestions", "swift", "swiftpm", "symbolication", "symbols",
-        "symbolsourcesymbols", "symptomanalytics", "symptoms", "sync", "syncdefaultsd",
+        "symbolsourcesymbols", "symptomanalytics", "symptoms", "synapse", "sync", "syncdefaultsd",
         "syncedpreferences", "system", "systemconfiguration", "systemextensions", "systempolicy",
-        "systemstatus", "tailspin", "tcc", "telephonyutilities", "temp", "temporary",
+        "systemstatus", "tahoe", "tailspin", "tcc", "telephonyutilities", "temp", "temporary",
         "temporaryitems", "textinput", "textrecognition", "texttospeech", "thermal",
-        "threadnetwork", "time", "timemachine", "tips", "tokenbucketratelimiter", "translation",
+        "threadnetwork", "time", "timemachine", "tipkit", "tips", "tokenbucketratelimiter", "translation",
         "translations", "trial", "triald", "trickplay", "trustd", "tv", "uifoundation", "uikit",
         "uniformtypeidentifiers", "universalaccess", "usage", "usagetracking", "useractivity",
         "usernotifications", "uv", "videosubscriptions", "videotoolbox", "virtualenv",
@@ -312,7 +313,7 @@ nonisolated enum OrphanScanner {
         "voicememos", "voices", "voiceshortcuts", "vscode", "wallet", "wallpaper", "watch",
         "watchconnectivity", "watchkit", "weather", "weatherkit", "webkit", "websitedata",
         "widgetkit", "wifi", "wifianalytics", "wifip2p", "wifipolicy", "wifivelocity",
-        "windowserver", "workoutkit", "xpc", "xprotect", "yarn"
+        "windowserver", "workoutkit", "writingtools", "xpc", "xprotect", "yarn"
     ]
 
     struct Location: Sendable {
@@ -475,6 +476,67 @@ nonisolated enum OrphanScanner {
         return true
     }
 
+    static func isActiveBrowserIntegrationStub(
+        at url: URL,
+        installed: InstalledAppIndex,
+        isRegistered: (String) -> Bool = { _ in false },
+        fileManager: FileManager = .default
+    ) -> Bool {
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        guard let enumerator = fileManager.enumerator(
+            at: url,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsPackageDescendants]
+        ) else {
+            return false
+        }
+
+        var manifestURLs: [URL] = []
+        var visited = 0
+
+        for case let entry as URL in enumerator {
+            visited += 1
+            if visited > 48 { return false }
+            let name = entry.lastPathComponent
+            if name == ".DS_Store" { continue }
+
+            guard let values = try? entry.resourceValues(forKeys: keys) else { return false }
+            if values.isDirectory == true { continue }
+            guard values.isRegularFile == true || values.isSymbolicLink == true else { return false }
+
+            let parentName = entry.deletingLastPathComponent().lastPathComponent
+            guard parentName == "NativeMessagingHosts",
+                  entry.pathExtension.lowercased() == "json" else {
+                return false
+            }
+            manifestURLs.append(entry)
+        }
+
+        guard !manifestURLs.isEmpty else { return false }
+
+        for manifest in manifestURLs {
+            let hostId = manifest.deletingPathExtension().lastPathComponent
+            if installed.isRelated(to: hostId.lowercased()) || isRegistered(hostId) {
+                return true
+            }
+            if let data = try? Data(contentsOf: manifest),
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let rawPath = json["path"] as? String,
+               !rawPath.isEmpty {
+                let expanded = NSString(string: rawPath).expandingTildeInPath
+                if fileManager.fileExists(atPath: expanded) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     static func inspectLaunchAgent(
         at url: URL,
         installed: InstalledAppIndex,
@@ -567,6 +629,13 @@ nonisolated enum OrphanScanner {
         let whitelist = WhitelistManager.shared
         let fileManager = FileManager.default
 
+        func isActivelyRegistered(_ id: String) -> Bool {
+            guard let appURL = workspace.urlForApplication(withBundleIdentifier: id) else { return false }
+            let path = appURL.standardizedFileURL.path
+            if path.contains("/.Trash/") || path.contains("/.Trashes/") { return false }
+            return fileManager.fileExists(atPath: path)
+        }
+
         struct Candidate: Sendable {
             let name: String
             let url: URL
@@ -594,9 +663,7 @@ nonisolated enum OrphanScanner {
 
                 switch location.scanMode {
                 case .bundleIdOnly:
-                    let isOrphan = isLikelyOrphan(identifier: candidateName, installed: index) { id in
-                        workspace.urlForApplication(withBundleIdentifier: id) != nil
-                    }
+                    let isOrphan = isLikelyOrphan(identifier: candidateName, installed: index, isRegistered: isActivelyRegistered)
                     if isOrphan {
                         candidates.append(Candidate(
                             name: candidateName,
@@ -609,10 +676,12 @@ nonisolated enum OrphanScanner {
                         ))
                     }
                 case .both:
+                    if location.category == .applicationSupport,
+                       isActiveBrowserIntegrationStub(at: url, installed: index, isRegistered: isActivelyRegistered) {
+                        continue
+                    }
                     if PathSafety.isValidBundleIdentifier(candidateName) {
-                        let isOrphan = isLikelyOrphan(identifier: candidateName, installed: index) { id in
-                            workspace.urlForApplication(withBundleIdentifier: id) != nil
-                        }
+                        let isOrphan = isLikelyOrphan(identifier: candidateName, installed: index, isRegistered: isActivelyRegistered)
                         if isOrphan {
                             candidates.append(Candidate(
                                 name: candidateName,
@@ -637,9 +706,7 @@ nonisolated enum OrphanScanner {
                         ))
                     }
                 case .launchAgents:
-                    let (broken, hint) = inspectLaunchAgent(at: url, installed: index) { id in
-                        workspace.urlForApplication(withBundleIdentifier: id) != nil
-                    }
+                    let (broken, hint) = inspectLaunchAgent(at: url, installed: index, isRegistered: isActivelyRegistered)
                     if broken {
                         let explanation = localized("Background agent pointing to an uninstalled or missing binary")
                         candidates.append(Candidate(

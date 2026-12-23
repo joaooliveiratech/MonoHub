@@ -12,19 +12,22 @@ struct ClosedNotchView: View {
     let metrics: ClosedNotchMetrics
     var onTapPrimary: (() -> Void)? = nil
     var onTapSecondary: (() -> Void)? = nil
+    var onOpenMirror: (() -> Void)? = nil
 
     init(
         hasHardwareNotch: Bool = true,
         physicalNotchWidth: CGFloat = 185,
         metrics: ClosedNotchMetrics,
         onTapPrimary: (() -> Void)? = nil,
-        onTapSecondary: (() -> Void)? = nil
+        onTapSecondary: (() -> Void)? = nil,
+        onOpenMirror: (() -> Void)? = nil
     ) {
         self.hasHardwareNotch = hasHardwareNotch
         self.physicalNotchWidth = physicalNotchWidth
         self.metrics = metrics
         self.onTapPrimary = onTapPrimary
         self.onTapSecondary = onTapSecondary
+        self.onOpenMirror = onOpenMirror
     }
 
     private var hudVisible: Bool {
@@ -55,7 +58,13 @@ struct ClosedNotchView: View {
     }
 
     private var shouldShowIdleContent: Bool {
-        center.primary == nil && (!hasHardwareNotch || preferences.showIdleOnHardwareNotch)
+        center.primary == nil
+            && (!hasHardwareNotch || (preferences.showIdleOnHardwareNotch && hasRoomForHardwareWings))
+    }
+
+    /// False when the menu bar safe area collapsed the wings back to the bare camera housing.
+    private var hasRoomForHardwareWings: Bool {
+        metrics.width > physicalNotchWidth + 1
     }
 
     private var shouldShowIdleAnimation: Bool {
@@ -89,6 +98,11 @@ struct ClosedNotchView: View {
                             MainWindowController.shared.show(item: .aiQuota)
                         case .thermalAlert, .cpuPeak:
                             MainWindowController.shared.show(item: .monitor)
+                        case .taskCompleted(_, _, _, let fileURL):
+                            center.dismissPeek()
+                            if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+                                NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                            }
                         default:
                             onTapPrimary?()
                         }
@@ -180,6 +194,12 @@ struct ClosedNotchView: View {
             .padding(.horizontal, 8)
     }
 
+    private var hardwareWingHorizontalPadding: CGFloat {
+        guard hasHardwareNotch else { return 14 }
+        let wingWidth = max(0, (metrics.width - physicalNotchWidth) / 2)
+        return wingWidth < 46 ? 6 : 10
+    }
+
     private var standardActivityBar: some View {
         let usesCombinedWings = isCombined || forcesCombinedForAnimBubble || sharesAnimationSideBySide
         return HStack(spacing: 0) {
@@ -222,13 +242,13 @@ struct ClosedNotchView: View {
                     }
                 }
         }
-        .padding(.horizontal, hasHardwareNotch ? 12 : 14)
+        .padding(.horizontal, hardwareWingHorizontalPadding)
     }
 
     private func compactCombinedActivityView(for kind: LiveActivityKind) -> some View {
         HStack(spacing: 5) {
             LiveActivityCompactLeading(kind: kind, showsLabel: false)
-            LiveActivityCompactTrailing(kind: kind)
+            LiveActivityCompactTrailing(kind: kind, onOpenMirror: onOpenMirror)
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -243,7 +263,7 @@ struct ClosedNotchView: View {
             } else {
                 LiveActivityCompactLeading(
                     kind: primary,
-                    showsLabel: !hasHardwareNotch && (primary == .music || primary == .calendar)
+                    showsLabel: !hasHardwareNotch && (primary == .music || primary == .calendar || primary == .meeting || primary == .progress)
                 )
                 .id("leading-\(primary.rawValue)")
                 .transition(.notchActivity)
@@ -271,7 +291,7 @@ struct ClosedNotchView: View {
                     .id("combined-trailing-\(secondary.rawValue)")
                     .transition(.notchActivity)
             } else {
-                LiveActivityCompactTrailing(kind: primary)
+                LiveActivityCompactTrailing(kind: primary, onOpenMirror: onOpenMirror)
                 .id("trailing-\(primary.rawValue)")
                 .transition(.notchActivity)
             }
@@ -362,10 +382,39 @@ struct LiveActivityCompactLeading: View {
     private let timer = TimerManager.shared
     private let center = LiveActivityCenter.shared
     private let battery = BatteryManager.shared
+    private let progressMonitor = DownloadBuildMonitor.shared
+    private let meetingMonitor = MeetingStatusMonitor.shared
 
     var body: some View {
         HStack(spacing: 6) {
             switch kind {
+            case .meeting:
+                let camOn = meetingMonitor.isCameraActive
+                let micOn = meetingMonitor.isMicActive
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(camOn ? Color.green : Color.orange)
+                        .frame(width: 6, height: 6)
+                    Image(systemName: camOn ? "video.fill" : (micOn ? "mic.fill" : "phone.fill"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(camOn ? .green : .orange)
+                }
+                if showsLabel, let app = meetingMonitor.activeAppName {
+                    label(app)
+                }
+            case .progress:
+                let task = progressMonitor.primaryTask
+                let tint: Color = task?.kind == .build ? .orange : (task?.kind == .conversion ? .teal : .cyan)
+                ZStack {
+                    NotchProgressRing(progress: task?.progress ?? 0.72, tint: tint, lineWidth: 2)
+                        .frame(width: 17, height: 17)
+                    Image(systemName: task?.kind.iconName ?? "arrow.down.circle.fill")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(tint)
+                }
+                if showsLabel, let title = task?.title {
+                    label(title)
+                }
             case .music:
                 NotchArtworkView(image: playback.artwork, size: 20, cornerRadius: 5)
                 if showsLabel {
@@ -385,6 +434,7 @@ struct LiveActivityCompactLeading: View {
                 Image(systemName: info.isCharging ? "bolt.fill" : NotchBatteryGlyph.name(for: info))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(NotchBatteryGlyph.tint(for: info))
+                    .contentTransition(.symbolEffect(.replace))
                 if showsLabel {
                     label(info.isCharging ? localized("Charging") : localized("Low battery"))
                 }
@@ -399,9 +449,19 @@ struct LiveActivityCompactLeading: View {
                 Image(systemName: isThermal ? "flame.fill" : "cpu.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(isThermal ? .red : .orange)
+                    .contentTransition(.symbolEffect(.replace))
                 if showsLabel {
                     let name = isThermal ? localized("Thermal Alert") : (SystemMonitorEngine.shared.cpuData.topProcesses.first?.name ?? "CPU")
                     label(name)
+                }
+            case .pushToTalk:
+                let isMuted = AudioDeviceManager.shared.isInputMuted
+                Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isMuted ? .red : .green)
+                    .contentTransition(.symbolEffect(.replace))
+                if showsLabel {
+                    label(isMuted ? localized("Muted") : localized("Live"))
                 }
             }
         }
@@ -417,16 +477,63 @@ struct LiveActivityCompactLeading: View {
 
 struct LiveActivityCompactTrailing: View {
     let kind: LiveActivityKind
+    var onOpenMirror: (() -> Void)? = nil
 
     private let playback = MediaPlaybackManager.shared
     private let timer = TimerManager.shared
     private let center = LiveActivityCenter.shared
     private let battery = BatteryManager.shared
+    private let progressMonitor = DownloadBuildMonitor.shared
+    private let preferences = NotchPreferences.shared
 
     var body: some View {
         switch kind {
+        case .meeting:
+            let isMuted = AudioDeviceManager.shared.isInputMuted
+            HStack(spacing: 4) {
+                Button {
+                    NotchHaptics.tap()
+                    AudioDeviceManager.shared.toggleInputMute()
+                } label: {
+                    Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(isMuted ? .white : .green)
+                        .frame(width: 22, height: 18)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(isMuted ? Color.red.opacity(0.85) : Color.green.opacity(0.22))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(isMuted ? localized("Unmute microphone") : localized("Mute microphone"))
+
+                Button {
+                    NotchHaptics.tap()
+                    onOpenMirror?()
+                } label: {
+                    Image(systemName: "person.crop.rectangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .frame(width: 22, height: 18)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.purple.opacity(0.32))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(localized("Open Quick Mirror"))
+            }
+        case .progress:
+            let task = progressMonitor.primaryTask
+            let tint: Color = task?.kind == .build ? .orange : (task?.kind == .conversion ? .teal : .cyan)
+            Text(task?.detail ?? "…")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
         case .music:
-            EqualizerAnimationView(isAnimating: playback.currentTrack.isPlaying, tint: .pink, maxHeight: 12)
+            let eqTint: Color = (preferences.musicDynamicNotchBorder ? playback.artworkDominantColor : nil) ?? .pink
+            EqualizerAnimationView(isAnimating: playback.currentTrack.isPlaying, tint: eqTint, maxHeight: 12, animateWhenClosed: true)
         case .timer:
             let model = timer.model
             Text(model.formattedDisplay)
@@ -465,6 +572,7 @@ struct LiveActivityCompactTrailing: View {
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(NotchBatteryGlyph.tint(for: info))
+                .contentTransition(.numericText(value: Double(info.percentage)))
         case .aiQuota:
             let status = QuotaManager.shared.status(for: LiveActivityCenter.topProvider)
             let percent = status.primaryUsagePercent ?? status.peakUsagePercent
@@ -475,6 +583,7 @@ struct LiveActivityCompactTrailing: View {
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Color.usageColor(for: percent))
+                    .contentTransition(.numericText(value: percent))
             }
         case .heavyProcess:
             let isThermal = LiveActivityCenter.isThermalWarning
@@ -494,6 +603,11 @@ struct LiveActivityCompactTrailing: View {
                     .monospacedDigit()
                     .foregroundStyle(.orange)
             }
+        case .pushToTalk:
+            let isMuted = AudioDeviceManager.shared.isInputMuted
+            Text(isMuted ? localized("MUTED") : localized("LIVE"))
+                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .foregroundStyle(isMuted ? .red : .green)
         }
     }
 }
@@ -503,9 +617,26 @@ struct LiveActivityMinimalView: View {
 
     private let playback = MediaPlaybackManager.shared
     private let battery = BatteryManager.shared
+    private let progressMonitor = DownloadBuildMonitor.shared
+    private let meetingMonitor = MeetingStatusMonitor.shared
 
     var body: some View {
         switch kind {
+        case .meeting:
+            let camOn = meetingMonitor.isCameraActive
+            Image(systemName: camOn ? "video.fill" : "mic.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(camOn ? .green : .orange)
+        case .progress:
+            let task = progressMonitor.primaryTask
+            let tint: Color = task?.kind == .build ? .orange : (task?.kind == .conversion ? .teal : .cyan)
+            ZStack {
+                NotchProgressRing(progress: task?.progress ?? 0.72, tint: tint, lineWidth: 2)
+                    .frame(width: 20, height: 20)
+                Image(systemName: task?.kind.iconName ?? "arrow.down.circle.fill")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(tint)
+            }
         case .music:
             ZStack {
                 NotchArtworkView(image: playback.artwork, size: 22, cornerRadius: 11)
@@ -539,6 +670,11 @@ struct LiveActivityMinimalView: View {
             Image(systemName: isThermal ? "flame.fill" : "cpu.fill")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(isThermal ? .red : .orange)
+        case .pushToTalk:
+            let isMuted = AudioDeviceManager.shared.isInputMuted
+            Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(isMuted ? .red : .green)
         }
     }
 }
@@ -546,24 +682,61 @@ struct LiveActivityMinimalView: View {
 struct NotchPeekRow: View {
     let peek: NotchPeek
     private let playback = MediaPlaybackManager.shared
+    private let preferences = NotchPreferences.shared
 
     var body: some View {
         HStack(spacing: 8) {
             switch peek {
-            case .track(let title, let artist):
+            case .track(let title, let artist, let lyricLine):
+                let accent = (preferences.musicDynamicNotchBorder ? playback.artworkDominantColor : nil) ?? .pink
                 NotchArtworkView(image: playback.artwork, size: 24, cornerRadius: 6)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text(artist)
+                    if preferences.musicShowLyricsInPeek, let lyric = lyricLine ?? playback.currentLyricLine() {
+                        HStack(spacing: 3) {
+                            Image(systemName: "quote.bubble.fill")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(accent)
+                            Text(lyric)
+                                .font(.system(size: 10, weight: .medium))
+                                .italic()
+                                .foregroundStyle(accent.opacity(0.95))
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text(artist)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(NotchTheme.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                EqualizerAnimationView(isAnimating: true, tint: accent, maxHeight: 12, animateWhenClosed: true)
+            case .taskCompleted(let title, let detail, let kind, let fileURL):
+                let tint: Color = kind == .build ? .orange : (kind == .conversion ? .teal : .green)
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .symbolEffect(.bounce, options: .repeat(2))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(detail)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(NotchTheme.secondaryText)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                EqualizerAnimationView(isAnimating: true, tint: .pink, maxHeight: 12)
+                if fileURL != nil {
+                    Text(localized("Reveal"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
             case .timerFinished:
                 Image(systemName: "bell.fill")
                     .font(.system(size: 13, weight: .semibold))

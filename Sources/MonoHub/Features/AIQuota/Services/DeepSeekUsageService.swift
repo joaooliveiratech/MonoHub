@@ -18,7 +18,7 @@ actor DeepSeekUsageService {
 
     private static let balanceURL = URL(string: "https://api.deepseek.com/user/balance")!
 
-    private let http = HTTPClient(timeout: 6.0, resourceTimeout: 8.0)
+    private let http = HTTPClient.shared
     private let decoder = JSONDecoder()
 
     func fetchUsage() async -> ProviderStatus {

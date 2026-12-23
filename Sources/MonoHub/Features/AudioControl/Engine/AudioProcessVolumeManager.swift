@@ -16,6 +16,7 @@ struct AudioAppSession: Identifiable, Equatable, Sendable {
     let isRunningInput: Bool
     var volume: Float
     var isMuted: Bool
+    var outputDeviceUID: String? = nil
 
     static func == (lhs: AudioAppSession, rhs: AudioAppSession) -> Bool {
         lhs.id == rhs.id &&
@@ -26,7 +27,8 @@ struct AudioAppSession: Identifiable, Equatable, Sendable {
         lhs.isRunningOutput == rhs.isRunningOutput &&
         lhs.isRunningInput == rhs.isRunningInput &&
         abs(lhs.volume - rhs.volume) < 0.001 &&
-        lhs.isMuted == rhs.isMuted
+        lhs.isMuted == rhs.isMuted &&
+        lhs.outputDeviceUID == rhs.outputDeviceUID
     }
 }
 
@@ -48,7 +50,7 @@ nonisolated final class ProcessTapGainState: @unchecked Sendable {
     private let packedEffectiveGain = Atomic<UInt32>(Float(1.0).bitPattern)
 
     func update(gain: Float, muted: Bool) {
-        let clamped = max(0.0, min(2.0, gain))
+        let clamped = max(0.0, min(1.0, gain))
         let effective: Float = muted ? 0.0 : clamped
         packedEffectiveGain.store(effective.bitPattern, ordering: .relaxed)
     }
@@ -63,9 +65,11 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
     let appKey: String
     let processObjectIDs: [AudioObjectID]
     let gainState = ProcessTapGainState()
+    let dspProcessor = AudioBiquadDSPProcessor()
     private(set) var tapObjectID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
     private(set) var aggregateDeviceID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
     private(set) var currentOutputDeviceUID: String?
+    private(set) var isUsingCustomOutputRoute: Bool = false
     private var ioProcID: AudioDeviceIOProcID?
 
     init(appKey: String, processObjectIDs: [AudioObjectID]) {
@@ -73,13 +77,25 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
         self.processObjectIDs = processObjectIDs
     }
 
-    func configure(volume: Float, isMuted: Bool, outputDeviceUID: String?) -> Bool {
-        gainState.update(gain: volume, muted: isMuted)
+    func updateDSP(_ snapshot: AudioDSPSnapshot) {
+        dspProcessor.update(snapshot: snapshot)
+    }
 
-        let needsSilenceOnly = isMuted || volume <= 0.001
-        let needsGainScaling = !needsSilenceOnly && abs(volume - 1.0) > 0.01
+    func configure(
+        volume: Float,
+        isMuted: Bool,
+        outputDeviceUID: String?,
+        isCustomRoute: Bool = false,
+        dspSnapshot: AudioDSPSnapshot = AudioDSPSnapshot()
+    ) -> Bool {
+        let clampedVolume = max(0.0, min(1.0, volume))
+        gainState.update(gain: clampedVolume, muted: isMuted)
+        dspProcessor.update(snapshot: dspSnapshot)
 
-        guard needsSilenceOnly || needsGainScaling else {
+        let needsSilenceOnly = isMuted || clampedVolume <= 0.001
+        let needsActiveRouting = !needsSilenceOnly && (clampedVolume < 0.99 || isCustomRoute || dspSnapshot.needsDSPProcessing)
+
+        guard needsSilenceOnly || needsActiveRouting else {
             teardown()
             return true
         }
@@ -94,10 +110,12 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
             return true
         }
 
-        if needsGainScaling {
-            if aggregateDeviceID == kAudioObjectUnknown || currentOutputDeviceUID != outputDeviceUID {
+        if needsActiveRouting {
+            if aggregateDeviceID == kAudioObjectUnknown
+                || currentOutputDeviceUID != outputDeviceUID
+                || isUsingCustomOutputRoute != isCustomRoute {
                 teardown()
-                return createGainScalingTap(outputDeviceUID: outputDeviceUID)
+                return createGainScalingTap(outputDeviceUID: outputDeviceUID, isCustomRoute: isCustomRoute)
             }
             return true
         }
@@ -120,15 +138,22 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
         return true
     }
 
-    private func createGainScalingTap(outputDeviceUID: String?) -> Bool {
+    private func createGainScalingTap(outputDeviceUID: String?, isCustomRoute: Bool) -> Bool {
         guard let outUID = outputDeviceUID, !outUID.isEmpty else {
             return false
         }
 
-        let desc = CATapDescription(processes: processObjectIDs, deviceUID: outUID, stream: 0)
+        // For per-app routing to a different output device, tap the process stereo mixdown
+        // regardless of which device the app originally targeted, and redirect it to `outUID`.
+        let desc: CATapDescription
+        if isCustomRoute {
+            desc = CATapDescription(stereoMixdownOfProcesses: processObjectIDs)
+        } else {
+            desc = CATapDescription(processes: processObjectIDs, deviceUID: outUID, stream: 0)
+        }
         let tapUUID = UUID()
         desc.uuid = tapUUID
-        desc.name = "MonoHub Volume Tap (\(appKey))"
+        desc.name = isCustomRoute ? "MonoHub Route Tap (\(appKey))" : "MonoHub Volume Tap (\(appKey))"
         desc.isPrivate = true
         desc.muteBehavior = .mutedWhenTapped
 
@@ -171,7 +196,19 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
         }
         self.aggregateDeviceID = newAggID
 
+        var sr: Float64 = 48_000
+        var srSize = UInt32(MemoryLayout<Float64>.size)
+        var srAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectGetPropertyData(newAggID, &srAddr, 0, nil, &srSize, &sr) == noErr, sr >= 8_000 {
+            dspProcessor.updateSampleRate(sr)
+        }
+
         let state = self.gainState
+        let dsp = self.dspProcessor
         var newIOProcID: AudioDeviceIOProcID?
         let ioStatus = AudioDeviceCreateIOProcIDWithBlock(
             &newIOProcID,
@@ -208,12 +245,9 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
                         memset(outRPtr, 0, outByteCount)
                     } else {
                         var scalar = gain
-                        var low: Float = -1.0
-                        var high: Float = 1.0
                         vDSP_vsmul(inPtr, 2, &scalar, outLPtr, 1, vDSP_Length(frameCount))
                         vDSP_vsmul(inPtr.advanced(by: 1), 2, &scalar, outRPtr, 1, vDSP_Length(frameCount))
-                        vDSP_vclip(outLPtr, 1, &low, &high, outLPtr, 1, vDSP_Length(frameCount))
-                        vDSP_vclip(outRPtr, 1, &low, &high, outRPtr, 1, vDSP_Length(frameCount))
+                        dsp.processStereoPlanar(left: outLPtr, right: outRPtr, frameCount: frameCount)
                     }
                     outL.mDataByteSize = UInt32(outByteCount)
                     outR.mDataByteSize = UInt32(outByteCount)
@@ -257,11 +291,9 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
                         memset(outPtr, 0, outByteCount)
                     } else {
                         var scalar = gain
-                        var low: Float = -1.0
-                        var high: Float = 1.0
                         vDSP_vsmul(inLPtr, 1, &scalar, outPtr, 2, vDSP_Length(frameCount))
                         vDSP_vsmul(inRPtr, 1, &scalar, outPtr.advanced(by: 1), 2, vDSP_Length(frameCount))
-                        vDSP_vclip(outPtr, 1, &low, &high, outPtr, 1, vDSP_Length(frameCount * 2))
+                        dsp.processStereoInterleaved(outPtr, frameCount: frameCount)
                     }
                     outBuf.mDataByteSize = UInt32(outByteCount)
                     outBuffers[0] = outBuf
@@ -293,13 +325,30 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
                     memcpy(outPtr, inPtr, byteCount)
                 } else if sampleCount > 0 {
                     var scalar = gain
-                    var low: Float = -1.0
-                    var high: Float = 1.0
                     vDSP_vsmul(inPtr, 1, &scalar, outPtr, 1, vDSP_Length(sampleCount))
-                    vDSP_vclip(outPtr, 1, &low, &high, outPtr, 1, vDSP_Length(sampleCount))
                 }
                 outBuf.mDataByteSize = UInt32(byteCount)
                 outBuffers[idx] = outBuf
+            }
+
+            if gain > 0.0001 {
+                if count == 1,
+                   outBuffers[0].mNumberChannels == 2,
+                   let outPtr = outBuffers[0].mData?.assumingMemoryBound(to: Float32.self) {
+                    let frameCount = Int(outBuffers[0].mDataByteSize) / (2 * MemoryLayout<Float32>.size)
+                    if frameCount > 0 {
+                        dsp.processStereoInterleaved(outPtr, frameCount: frameCount)
+                    }
+                } else if count >= 2,
+                          outBuffers[0].mNumberChannels == 1,
+                          outBuffers[1].mNumberChannels == 1,
+                          let outLPtr = outBuffers[0].mData?.assumingMemoryBound(to: Float32.self),
+                          let outRPtr = outBuffers[1].mData?.assumingMemoryBound(to: Float32.self) {
+                    let frameCount = min(Int(outBuffers[0].mDataByteSize), Int(outBuffers[1].mDataByteSize)) / MemoryLayout<Float32>.size
+                    if frameCount > 0 {
+                        dsp.processStereoPlanar(left: outLPtr, right: outRPtr, frameCount: frameCount)
+                    }
+                }
             }
 
             if outCount > count {
@@ -333,11 +382,13 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
         }
 
         self.currentOutputDeviceUID = outUID
+        self.isUsingCustomOutputRoute = isCustomRoute
         return true
     }
 
     func teardown() {
         currentOutputDeviceUID = nil
+        isUsingCustomOutputRoute = false
         if aggregateDeviceID != kAudioObjectUnknown {
             if let ioProcID {
                 AudioDeviceStop(aggregateDeviceID, ioProcID)
@@ -362,33 +413,59 @@ nonisolated final class ActiveProcessAudioTap: @unchecked Sendable {
 @MainActor
 final class AudioProcessVolumeManager {
     static let shared = AudioProcessVolumeManager()
+    nonisolated static let maxVolume: Float = 1.0
 
     private(set) var activeSessions: [AudioAppSession] = []
     private(set) var isMonitoring: Bool = false
 
+    var hasCustomAdjustments: Bool {
+        activeSessions.contains { $0.isMuted || $0.volume < 0.99 || $0.outputDeviceUID != nil }
+    }
+
     @ObservationIgnored private var monitoringClients: Set<String> = []
     @ObservationIgnored private var savedVolumes: [String: Float] = [:]
     @ObservationIgnored private var savedMuted: [String: Bool] = [:]
+    @ObservationIgnored private var savedOutputDeviceUIDs: [String: String] = [:]
+    @ObservationIgnored private var duckingMultipliers: [String: Float] = [:]
     @ObservationIgnored private var activeTaps: [String: ActiveProcessAudioTap] = [:]
     @ObservationIgnored private(set) var sessionTapOutputUIDs: [String: String] = [:]
     @ObservationIgnored private var appIconsCache: [String: NSImage] = [:]
     @ObservationIgnored private var refreshTimer: Timer?
     @ObservationIgnored private var pendingRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingPersistTask: Task<Void, Never>?
     @ObservationIgnored private var isConfiguringTap = false
     @ObservationIgnored private var failedTapBackoffUntil: [String: Date] = [:]
     @ObservationIgnored private var terminationObserver: (any NSObjectProtocol)?
 
     private static let savedVolumesKey = "MonoHub_PerAppAudioVolumes"
     private static let savedMutedKey = "MonoHub_PerAppAudioMuted"
+    private static let savedOutputRoutesKey = "MonoHub_PerAppAudioOutputRoutes"
     private static let tapRetryBackoffSeconds: TimeInterval = 3.0
 
     private init() {
         let defaults = UserDefaults.standard
         if let dict = defaults.dictionary(forKey: Self.savedVolumesKey) as? [String: Double] {
-            self.savedVolumes = dict.mapValues { Float($0) }
+            var normalized: [String: Float] = [:]
+            var didNormalize = false
+            for (key, value) in dict {
+                let clamped = max(0.0, min(Self.maxVolume, Float(value)))
+                if abs(clamped - Float(value)) > 0.001 || clamped >= 0.995 {
+                    didNormalize = true
+                }
+                if clamped < 0.995 {
+                    normalized[key] = clamped
+                }
+            }
+            self.savedVolumes = normalized
+            if didNormalize && !AppInfo.isRunningTests {
+                defaults.set(normalized.mapValues { Double($0) }, forKey: Self.savedVolumesKey)
+            }
         }
         if let dict = defaults.dictionary(forKey: Self.savedMutedKey) as? [String: Bool] {
-            self.savedMuted = dict
+            self.savedMuted = dict.filter { $0.value }
+        }
+        if let dict = defaults.dictionary(forKey: Self.savedOutputRoutesKey) as? [String: String] {
+            self.savedOutputDeviceUIDs = dict.filter { !$0.value.isEmpty }
         }
 
         terminationObserver = NotificationCenter.default.addObserver(
@@ -397,6 +474,7 @@ final class AudioProcessVolumeManager {
             queue: .main
         ) { _ in
             MainActor.assumeIsolated {
+                AudioProcessVolumeManager.shared.flushPendingPersistence()
                 AudioProcessVolumeManager.shared.teardownAllTaps()
             }
         }
@@ -444,7 +522,12 @@ final class AudioProcessVolumeManager {
     func scheduleRefreshProcesses() {
         guard isMonitoring, !AppInfo.isRunningTests, !isConfiguringTap else { return }
         let hasActiveUIClient = monitoringClients.contains { $0 != "audioControlFeature" }
-        let hasCustomSettings = !savedVolumes.isEmpty || !savedMuted.isEmpty || !activeTaps.isEmpty
+        let hasCustomSettings = !savedVolumes.isEmpty
+            || !savedMuted.isEmpty
+            || !savedOutputDeviceUIDs.isEmpty
+            || !activeTaps.isEmpty
+            || AudioAutoDuckingManager.shared.isEnabled
+            || AudioProfileManager.shared.hasEnabledAutomaticProfiles
         guard hasActiveUIClient || hasCustomSettings else { return }
         pendingRefreshTask?.cancel()
         pendingRefreshTask = Task { @MainActor [weak self] in
@@ -493,13 +576,18 @@ final class AudioProcessVolumeManager {
     }
 
     func setVolume(_ volume: Float, for sessionID: String) {
-        let clamped = max(0.0, min(1.5, volume))
-        savedVolumes[sessionID] = clamped
+        let rawClamped = max(0.0, min(Self.maxVolume, volume))
+        let clamped: Float = rawClamped >= 0.995 ? 1.0 : rawClamped
+        if clamped >= 0.995 {
+            savedVolumes.removeValue(forKey: sessionID)
+        } else {
+            savedVolumes[sessionID] = clamped
+        }
         if clamped > 0.001, savedMuted[sessionID] == true {
-            savedMuted[sessionID] = false
+            savedMuted.removeValue(forKey: sessionID)
         }
         failedTapBackoffUntil.removeValue(forKey: sessionID)
-        persistSettings()
+        schedulePersistSettings()
 
         if let idx = activeSessions.firstIndex(where: { $0.id == sessionID }) {
             activeSessions[idx].volume = clamped
@@ -516,9 +604,13 @@ final class AudioProcessVolumeManager {
     }
 
     func setMuted(_ muted: Bool, for sessionID: String) {
-        savedMuted[sessionID] = muted
+        if muted {
+            savedMuted[sessionID] = true
+        } else {
+            savedMuted.removeValue(forKey: sessionID)
+        }
         failedTapBackoffUntil.removeValue(forKey: sessionID)
-        persistSettings()
+        schedulePersistSettings()
 
         if let idx = activeSessions.firstIndex(where: { $0.id == sessionID }) {
             activeSessions[idx].isMuted = muted
@@ -526,15 +618,76 @@ final class AudioProcessVolumeManager {
         }
     }
 
+    func setOutputDevice(_ outputUID: String?, for sessionID: String) {
+        let normalized = (outputUID?.isEmpty == false) ? outputUID : nil
+        if let normalized {
+            savedOutputDeviceUIDs[sessionID] = normalized
+        } else {
+            savedOutputDeviceUIDs.removeValue(forKey: sessionID)
+        }
+        failedTapBackoffUntil.removeValue(forKey: sessionID)
+        schedulePersistSettings()
+
+        if let idx = activeSessions.firstIndex(where: { $0.id == sessionID }) {
+            activeSessions[idx].outputDeviceUID = normalized
+            applyTap(for: activeSessions[idx])
+        }
+    }
+
+    func outputDeviceUID(for sessionID: String) -> String? {
+        savedOutputDeviceUIDs[sessionID]
+    }
+
+    func effectiveVolume(for session: AudioAppSession) -> Float {
+        let duck = duckingMultipliers[session.id] ?? 1.0
+        return max(0.0, min(Self.maxVolume, session.volume * duck))
+    }
+
+    func setDuckingMultiplier(_ multiplier: Float, for sessionID: String) {
+        let clamped = max(0.0, min(1.0, multiplier))
+        if clamped >= 0.995 {
+            duckingMultipliers.removeValue(forKey: sessionID)
+        } else {
+            duckingMultipliers[sessionID] = clamped
+        }
+        if let session = activeSessions.first(where: { $0.id == sessionID }) {
+            applyTap(for: session)
+        }
+    }
+
+    func clearAllDuckingMultipliers() {
+        let affectedIDs = Array(duckingMultipliers.keys)
+        duckingMultipliers.removeAll()
+        for sessionID in affectedIDs {
+            if let session = activeSessions.first(where: { $0.id == sessionID }) {
+                applyTap(for: session)
+            }
+        }
+    }
+
+    func updateDSPOnActiveTaps(using eqEngine: AudioEqualizerEngine = .shared) {
+        for session in activeSessions {
+            let targetUID = resolvedOutputUID(for: session, overrideSystemDefaultUID: nil).uid
+            let snapshot = eqEngine.currentSnapshot(for: targetUID)
+            if let tap = activeTaps[session.id] {
+                tap.updateDSP(snapshot)
+            }
+        }
+    }
+
     func resetAllToDefault() {
         savedVolumes.removeAll()
         savedMuted.removeAll()
+        savedOutputDeviceUIDs.removeAll()
+        duckingMultipliers.removeAll()
         failedTapBackoffUntil.removeAll()
-        persistSettings()
+        flushPendingPersistence()
+        persistSettingsNow()
         teardownAllTaps()
         for idx in activeSessions.indices {
             activeSessions[idx].volume = 1.0
             activeSessions[idx].isMuted = false
+            activeSessions[idx].outputDeviceUID = nil
         }
     }
 
@@ -554,18 +707,46 @@ final class AudioProcessVolumeManager {
             failedTapBackoffUntil.removeAll()
         }
         for session in activeSessions {
-            let needsTap = session.isMuted || (abs(session.volume - 1.0) > 0.01 && session.isRunningOutput)
+            let hasConnectedCustomRoute: Bool = {
+                guard let customUID = session.outputDeviceUID, !customUID.isEmpty else { return false }
+                return AudioDeviceManager.shared.availableOutputDevices.contains(where: { $0.uid == customUID })
+            }()
+            if hasConnectedCustomRoute {
+                continue
+            }
+            let effectiveVol = effectiveVolume(for: session)
+            let needsTap = session.isMuted || (abs(effectiveVol - 1.0) > 0.01 && session.isRunningOutput)
             if activeTaps[session.id] != nil || sessionTapOutputUIDs[session.id] != nil || needsTap {
                 applyTap(for: session, outputDeviceUID: newOutputUID)
             }
         }
     }
 
-    private func persistSettings() {
+    private func schedulePersistSettings() {
+        guard !AppInfo.isRunningTests else { return }
+        pendingPersistTask?.cancel()
+        pendingPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingPersistTask = nil
+            self.persistSettingsNow()
+        }
+    }
+
+    private func flushPendingPersistence() {
+        if pendingPersistTask != nil {
+            pendingPersistTask?.cancel()
+            pendingPersistTask = nil
+            persistSettingsNow()
+        }
+    }
+
+    private func persistSettingsNow() {
         guard !AppInfo.isRunningTests else { return }
         let defaults = UserDefaults.standard
         defaults.set(savedVolumes.mapValues { Double($0) }, forKey: Self.savedVolumesKey)
         defaults.set(savedMuted, forKey: Self.savedMutedKey)
+        defaults.set(savedOutputDeviceUIDs, forKey: Self.savedOutputRoutesKey)
     }
 
     func refreshProcesses() {
@@ -576,7 +757,12 @@ final class AudioProcessVolumeManager {
         let processIDs = Self.allProcessObjectIDs()
         let myPID = ProcessInfo.processInfo.processIdentifier
         let appIndex = Self.indexRunningApplications(NSWorkspace.shared.runningApplications)
-        let hasCustomSettings = !savedVolumes.isEmpty || !savedMuted.isEmpty || !activeTaps.isEmpty
+        let hasCustomSettings = !savedVolumes.isEmpty
+            || !savedMuted.isEmpty
+            || !savedOutputDeviceUIDs.isEmpty
+            || !activeTaps.isEmpty
+            || AudioAutoDuckingManager.shared.isEnabled
+            || AudioProfileManager.shared.hasEnabledAutomaticProfiles
 
         struct GroupedApp {
             var key: String
@@ -618,6 +804,7 @@ final class AudioProcessVolumeManager {
             let key = bundleID.isEmpty ? "pid-\(pid)" : bundleID
             let hasSavedAdjustment = (savedMuted[key] == true)
                 || abs((savedVolumes[key] ?? 1.0) - 1.0) > 0.01
+                || (savedOutputDeviceUIDs[key] != nil)
                 || activeTaps[key] != nil
             guard isActiveAudio || hasSavedAdjustment else { continue }
 
@@ -652,6 +839,7 @@ final class AudioProcessVolumeManager {
             .map { item in
                 let vol = savedVolumes[item.key] ?? 1.0
                 let muted = savedMuted[item.key] ?? false
+                let routeUID = savedOutputDeviceUIDs[item.key]
                 return AudioAppSession(
                     id: item.key,
                     pid: item.pid,
@@ -661,12 +849,15 @@ final class AudioProcessVolumeManager {
                     isRunningOutput: item.isRunningOutput,
                     isRunningInput: item.isRunningInput,
                     volume: vol,
-                    isMuted: muted
+                    isMuted: muted,
+                    outputDeviceUID: routeUID
                 )
             }
 
         if activeSessions != sortedSessions {
             activeSessions = sortedSessions
+            AudioAutoDuckingManager.shared.evaluateSessions(sortedSessions)
+            AudioProfileManager.shared.evaluateSessions(sortedSessions)
         }
 
         let activeKeys = Set(sortedSessions.map(\.id))
@@ -687,17 +878,39 @@ final class AudioProcessVolumeManager {
         }
 
         for session in sortedSessions {
-            if session.isMuted || abs(session.volume - 1.0) > 0.01 {
+            let effectiveVol = effectiveVolume(for: session)
+            let hasCustomRoute = session.outputDeviceUID != nil && session.isRunningOutput
+            if session.isMuted || abs(effectiveVol - 1.0) > 0.01 || hasCustomRoute {
                 applyTap(for: session)
             }
         }
+    }
+
+    private func resolvedOutputUID(
+        for session: AudioAppSession,
+        overrideSystemDefaultUID: String?
+    ) -> (uid: String?, isCustomRoute: Bool) {
+        let systemDefaultUID = overrideSystemDefaultUID ?? AudioDeviceManager.shared.currentOutputDevice?.uid
+        if let customUID = session.outputDeviceUID, !customUID.isEmpty {
+            let availableOutputs = AudioDeviceManager.shared.availableOutputDevices
+            let isAvailable = availableOutputs.isEmpty || availableOutputs.contains(where: { $0.uid == customUID })
+            if isAvailable {
+                let isDifferentFromDefault = (systemDefaultUID == nil) || (customUID != systemDefaultUID)
+                return (customUID, isDifferentFromDefault)
+            }
+        }
+        return (systemDefaultUID, false)
     }
 
     private func applyTap(for session: AudioAppSession, outputDeviceUID: String? = nil) {
         isConfiguringTap = true
         defer { isConfiguringTap = false }
 
-        let needsTap = session.isMuted || (abs(session.volume - 1.0) > 0.01 && session.isRunningOutput)
+        let effectiveVol = effectiveVolume(for: session)
+        let resolvedRoute = resolvedOutputUID(for: session, overrideSystemDefaultUID: outputDeviceUID)
+        let needsTap = session.isMuted
+            || (abs(effectiveVol - 1.0) > 0.01 && session.isRunningOutput)
+            || (resolvedRoute.isCustomRoute && session.isRunningOutput)
         if !needsTap {
             failedTapBackoffUntil.removeValue(forKey: session.id)
             sessionTapOutputUIDs.removeValue(forKey: session.id)
@@ -707,7 +920,7 @@ final class AudioProcessVolumeManager {
             return
         }
 
-        let outUID = outputDeviceUID ?? AudioDeviceManager.shared.currentOutputDevice?.uid
+        let outUID = resolvedRoute.uid
         if let outUID, !outUID.isEmpty {
             sessionTapOutputUIDs[session.id] = outUID
         }
@@ -727,7 +940,14 @@ final class AudioProcessVolumeManager {
             activeTaps[session.id] = tap
         }
 
-        let configured = tap.configure(volume: session.volume, isMuted: session.isMuted, outputDeviceUID: outUID)
+        let dspSnapshot = AudioEqualizerEngine.shared.currentSnapshot(for: outUID)
+        let configured = tap.configure(
+            volume: effectiveVol,
+            isMuted: session.isMuted,
+            outputDeviceUID: outUID,
+            isCustomRoute: resolvedRoute.isCustomRoute,
+            dspSnapshot: dspSnapshot
+        )
         if configured {
             failedTapBackoffUntil.removeValue(forKey: session.id)
         } else {
@@ -742,9 +962,21 @@ final class AudioProcessVolumeManager {
     func setTestSessions(_ sessions: [AudioAppSession]) {
         self.activeSessions = sessions
         self.sessionTapOutputUIDs.removeAll()
+        self.savedVolumes.removeAll()
+        self.savedMuted.removeAll()
+        self.savedOutputDeviceUIDs.removeAll()
+        self.duckingMultipliers.removeAll()
         for s in sessions {
-            savedVolumes[s.id] = s.volume
-            savedMuted[s.id] = s.isMuted
+            let clamped = max(0.0, min(Self.maxVolume, s.volume))
+            if clamped < 0.995 {
+                savedVolumes[s.id] = clamped
+            }
+            if s.isMuted {
+                savedMuted[s.id] = true
+            }
+            if let outUID = s.outputDeviceUID, !outUID.isEmpty {
+                savedOutputDeviceUIDs[s.id] = outUID
+            }
         }
     }
 #endif

@@ -21,7 +21,8 @@ It consolidates the following on-demand modules into a single modular applicatio
 9. **Display Control (`DisplayControl/`)**: Opt-in (disabled by default) native display control suite with DDC/CI hardware backlight/volume/input control, sub-zero dimming & blackout, XDR/HDR extra brightness upscaling, HiDPI scaling & rotation, Kelvin color calibration, virtual displays (`CGVirtualDisplay`), hardware PiP / teleprompter stream, layout protection, and EDID inspector/override export.
 10. **Audio Control (`AudioControl/`)**: Native CoreAudio output/input device management, per-app volume control, and quick audio routing.
 11. **Productivity & Clipboard (`Productivity/`)**: URL Router & UTM tracker stripper (native routing for Zoom, Teams, Figma, Notion, Telegram, plus source-app/domain rules), system-wide Text Expansion / Snippets with dynamic variables (`{date}`, `{time}`, `{clipboard}`, `{uuid}`), and 1-tap Bluetooth Quick Connect (`⌥ B`) with automatic CoreAudio routing.
-12. **Smart Hybrid Lifecycle**: Appears in the Dock while the main window is open; closing the main window (`⌘W`) transitions to `.accessory` mode and continues running silently in the Menu Bar and Notch.
+12. **Live Wallpapers (`LiveWallpaper/`)**: Opt-in (disabled by default) native animated desktop wallpapers using Apple Silicon hardware decoding (`AVQueuePlayer` + `AVPlayerLooper` + VideoToolbox HEVC), 5 built-in procedural Metal shaders with FPS cap and render-scale control, editable & extensible online catalog sources (Apple Aerials, Aerial Community, NASA, Pexels, Pixabay, custom JSON), manual local/folder/URL import, battery HEVC optimizer, and event-driven Smart Pause (window occlusion, fullscreen, battery/Low Power Mode, thermal guard, and lock/sleep suspension).
+13. **Smart Hybrid Lifecycle**: Appears in the Dock while the main window is open; closing the main window (`⌘W`) transitions to `.accessory` mode and continues running silently in the Menu Bar and Notch.
 
 ---
 
@@ -29,9 +30,9 @@ It consolidates the following on-demand modules into a single modular applicatio
 
 ### Privacy & Network Isolation
 - **Zero Telemetry**: No analytics SDKs, remote crash reporters, tracking beacons, or usage telemetry of any kind.
-- **Network Restricted to AI Quotas**: Every module operates 100% offline except `AIQuota/`.
-  - `Resources/Entitlements.plist` declares `com.apple.security.network.client` solely for enabled AI quota providers and intentionally omits `com.apple.security.network.server`.
-  - When AI Quotas is disabled in **Modules**, zero outbound network connections are made.
+- **Network Restricted to AI Quotas & On-Demand Live Wallpaper Downloads**: Every module operates 100% offline except `AIQuota/` and explicit user-initiated catalog/download requests in `LiveWallpaper/`.
+  - `Resources/Entitlements.plist` declares `com.apple.security.network.client` solely for enabled AI quota providers and user-triggered wallpaper catalog/downloads, and intentionally omits `com.apple.security.network.server`.
+  - When `AIQuota` is disabled and the user does not explicitly trigger a catalog fetch or download in `LiveWallpaper`, zero outbound network connections are made.
 - **Keychain-Only Credentials**: Provider API keys and tokens live exclusively in the macOS Keychain — never in `UserDefaults`, plists, or plain-text files. Never send prompts, consume tokens, or refresh OAuth sessions owned by other tools.
 - **Permitted Subprocesses in AI Quotas**: Only via `CommandRunner` (`agy -p /usage`) and Claude Code Keychain synchronization.
 - **Local-Only Audit Log**: Cleanup history is stored strictly locally at `~/Library/Logs/MonoHub/operations.log`.
@@ -98,3 +99,17 @@ Whenever a release is prepared:
 
 - **NEVER** upload compiled binaries, `.app` bundles, `.zip` archives, `.dmg` images, or any build artifacts as GitHub Release assets.
 - Releases must consist **strictly of Git tags, commits, and Markdown release notes** (source-only releases).
+
+---
+
+## 7. Parallel Multi-Module Workflow & Conflict Self-Resolution
+
+Multiple agents/prompts may work on different `MonoHub` modules simultaneously in the same workspace. Every agent MUST follow these rules to stay conflict-free and self-resolve safely:
+
+1. **Strict Module Boundary**: Confine edits to `Sources/MonoHub/Features/<TargetModule>/` and its matching `Tests/MonoHubTests/<TargetModule>*Tests.swift`. Never modify unrelated `Features/*` folders.
+2. **Surgical Edits on Shared Files**: Treat `Sources/MonoHub/Core/PortugueseStrings.swift`, `Sources/MonoHub/App/AppInfo.swift`, `Resources/Info.plist`, `README.md`, `Core/FeatureManager.swift`, and `UI/Main/*` as shared contention points:
+   - Never full-rewrite (`write_file`) a shared file; always re-read the relevant lines immediately before applying a minimal targeted edit (`edit_file`).
+   - In `PortugueseStrings.swift`, append only new keys for your module and verify with `swift test --filter Localization` to auto-detect and resolve duplicate or unused keys.
+   - Before bumping `AppInfo.version` / `AppInfo.build` / `Info.plist`, re-read the current on-disk values and always increment from the latest value (never downgrade a bump made by another parallel prompt).
+3. **Serialized Build & Clean Install**: Never race on `.build/` or `/Applications/MonoHub.app`. `Makefile` uses a lock (`/tmp/monohub-install.lock`) on `make install` so concurrent installs automatically queue instead of colliding. If a build/test fails with a transient `.build` lock error, wait briefly and retry once.
+4. **Preserve Peer Work**: Never run destructive Git commands (`git checkout -- .`, `git reset --hard`, `git stash`, `git clean`) that could wipe uncommitted changes from another module's prompt. When committing, stage only files belonging to your task.

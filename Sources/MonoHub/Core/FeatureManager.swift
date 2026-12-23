@@ -13,6 +13,7 @@ enum HubFeature: String, CaseIterable, Identifiable, Sendable {
     case productivity
     case audioControl
     case displayControl
+    case liveWallpaper
 
     var id: String { rawValue }
 
@@ -29,6 +30,7 @@ enum HubFeature: String, CaseIterable, Identifiable, Sendable {
         case .productivity: return localized("Productivity & Clipboard")
         case .audioControl: return localized("Sound & Audio Control")
         case .displayControl: return localized("External Displays")
+        case .liveWallpaper: return localized("Live Wallpapers")
         }
     }
 
@@ -56,6 +58,8 @@ enum HubFeature: String, CaseIterable, Identifiable, Sendable {
             return localized("Per-application volume mixer, persistent default microphone lock (anti-AirPods hijack), input gain, and default headphones.")
         case .displayControl:
             return localized("DDC/CI hardware brightness and volume, HiDPI scaling, PiP streaming, and external display management.")
+        case .liveWallpaper:
+            return localized("Hardware-decoded animated wallpapers, Metal shaders, editable online catalog sources, and battery Smart Pause.")
         }
     }
 
@@ -83,6 +87,8 @@ enum HubFeature: String, CaseIterable, Identifiable, Sendable {
             return localized("Event-driven CoreAudio HAL observer; zero CPU when apps are at 100% volume.")
         case .displayControl:
             return localized("Lightweight event and display notification observer; zero background CPU when idle.")
+        case .liveWallpaper:
+            return localized("Hardware Media Engine video or capped-FPS Metal shaders; auto-pauses when covered, on low battery, or asleep.")
         }
     }
 
@@ -99,6 +105,7 @@ enum HubFeature: String, CaseIterable, Identifiable, Sendable {
         case .productivity: return "command.square.fill"
         case .audioControl: return "slider.horizontal.below.square.and.square.filled"
         case .displayControl: return "display"
+        case .liveWallpaper: return "sparkles.tv"
         }
     }
 
@@ -115,11 +122,12 @@ enum HubFeature: String, CaseIterable, Identifiable, Sendable {
         case .productivity: return [.urlRouter, .snippets, .bluetoothQuickConnect]
         case .audioControl: return [.audioControl]
         case .displayControl: return [.displayControl]
+        case .liveWallpaper: return [.liveWallpaper]
         }
     }
 
     var isEnabledByDefault: Bool {
-        self != .displayControl
+        self != .displayControl && self != .liveWallpaper
     }
 
     var runsInBackground: Bool {
@@ -230,6 +238,7 @@ enum FeatureLifecycle {
         case .productivity: ProductivityFeature.self
         case .audioControl: AudioControlFeature.self
         case .displayControl: DisplayControlFeature.self
+        case .liveWallpaper: LiveWallpaperFeature.self
         case .cleanupTools: CleanupFeature.self
         case .mediaConverter: MediaConverterFeature.self
         }

@@ -28,19 +28,43 @@ struct SettingsView: View {
             case .about: return "info.circle"
             }
         }
+
+        var tint: Color {
+            switch self {
+            case .general: return .blue
+            case .cleanup: return .orange
+            case .privacy: return .green
+            case .about: return .indigo
+            }
+        }
     }
 
     @State private var selectedTab: Tab = .general
+    @State private var filterText = ""
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            ForEach(Tab.allCases) { tab in
-                content(for: tab)
-                    .tabItem { Label(tab.title, systemImage: tab.systemImage) }
-                    .tag(tab)
+        VStack(spacing: 0) {
+            HubModuleHeader(
+                title: localized("Settings"),
+                subtitle: localized("Appearance, language, privacy, cleanup, and system details."),
+                systemImage: "gearshape.fill",
+                tint: selectedTab.tint
+            ) {
+                EmptyView()
+            } bottomBar: {
+                HubTabBar(
+                    tabs: Array(Tab.allCases),
+                    selection: $selectedTab,
+                    title: \.title,
+                    systemImage: \.systemImage,
+                    tint: \.tint
+                )
             }
+
+            content(for: selectedTab)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.top, 8)
+        .accordionFilter($filterText)
     }
 
     @ViewBuilder
@@ -175,6 +199,11 @@ private struct GeneralSettingsForm: View {
             .padding(20)
         }
         .onAppear(perform: refreshLaunchAtLogin)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                AccordionExpandToolbarButton(expandedSections: $expandedSections)
+            }
+        }
     }
 
     private func refreshLaunchAtLogin() {
@@ -321,56 +350,125 @@ private struct PrivacySettingsForm: View {
         .sheet(isPresented: $showPermissionGuide) {
             FullDiskAccessGuideModal()
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                AccordionExpandToolbarButton(expandedSections: $expandedSections)
+            }
+        }
     }
+}
+
+private enum AboutSectionID: String, CaseIterable, Identifiable {
+    case app, hardware, links
+    var id: String { rawValue }
 }
 
 private struct AboutSettingsForm: View {
     private let hardware = HardwareInfo.shared
+    @State private var expandedSections: Set<AboutSectionID> = [.app, .hardware]
 
     var body: some View {
-        Form {
-            Section {
-                HStack(spacing: 14) {
-                    AppIconView(size: 64)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(AppInfo.appName)
-                            .font(.title2.weight(.semibold))
-                        Text(localized("Version %@", AppInfo.fullVersionString))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        Text("macOS 27 • Apple Silicon")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
+        ScrollView {
+            VStack(spacing: 10) {
+                HubAccordionSection(
+                    title: AppInfo.appName,
+                    subtitle: localized("Version %@", AppInfo.fullVersionString),
+                    badgeText: "macOS 27 • ARM64",
+                    badgeColor: .indigo,
+                    systemImage: "app.badge.checkmark",
+                    tint: .indigo,
+                    isExpanded: $expandedSections.contains(.app)
+                ) {
+                    HStack(spacing: 14) {
+                        AppIconView(size: 56)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(AppInfo.appName)
+                                .font(.title3.weight(.semibold))
+                            Text(localized("Version %@", AppInfo.fullVersionString))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            Text("macOS 27 • Apple Silicon")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
                     }
                 }
-                .padding(.vertical, 4)
-            }
 
-            Section(localized("This Mac")) {
-                LabeledContent(localized("Chip"), value: hardware.chipName)
-                LabeledContent(localized("Cores"), value: hardware.coresSummary)
-                if let gpuCores = hardware.gpuCoreCount {
-                    LabeledContent(localized("GPU"), value: localized("%d cores", gpuCores))
-                }
-                LabeledContent(localized("Memory"), value: Formatting.bytes(hardware.totalMemoryBytes))
-                LabeledContent(localized("Model"), value: hardware.modelIdentifier)
-            }
-
-            Section {
-                if let url = URL(string: AppInfo.githubUrl) {
-                    Link(localized("Source code on GitHub"), destination: url)
-                }
-                Button(localized("Quit %@", AppInfo.appName), role: .destructive) {
-                    if let delegate = NSApp.delegate as? AppDelegate {
-                        delegate.forceTerminate()
-                    } else {
-                        NSApp.terminate(nil)
+                HubAccordionSection(
+                    title: localized("This Mac"),
+                    subtitle: hardware.chipName,
+                    badgeText: Formatting.bytes(hardware.totalMemoryBytes),
+                    badgeColor: .blue,
+                    systemImage: "cpu",
+                    tint: .blue,
+                    isExpanded: $expandedSections.contains(.hardware)
+                ) {
+                    VStack(spacing: 8) {
+                        aboutRow(localized("Chip"), value: hardware.chipName)
+                        Divider()
+                        aboutRow(localized("Cores"), value: hardware.coresSummary)
+                        if let gpuCores = hardware.gpuCoreCount {
+                            Divider()
+                            aboutRow(localized("GPU"), value: localized("%d cores", gpuCores))
+                        }
+                        Divider()
+                        aboutRow(localized("Memory"), value: Formatting.bytes(hardware.totalMemoryBytes))
+                        Divider()
+                        aboutRow(localized("Model"), value: hardware.modelIdentifier)
                     }
                 }
-            } footer: {
-                Text(AppInfo.copyright)
+
+                HubAccordionSection(
+                    title: localized("Source & App Control"),
+                    subtitle: AppInfo.copyright,
+                    badgeText: "GitHub",
+                    badgeColor: .secondary,
+                    systemImage: "link",
+                    tint: .secondary,
+                    isExpanded: $expandedSections.contains(.links)
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let url = URL(string: AppInfo.githubUrl) {
+                            Link(localized("Source code on GitHub"), destination: url)
+                        }
+                        Divider()
+                        HStack {
+                            Text(AppInfo.copyright)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(localized("Quit %@", AppInfo.appName), role: .destructive) {
+                                if let delegate = NSApp.delegate as? AppDelegate {
+                                    delegate.forceTerminate()
+                                } else {
+                                    NSApp.terminate(nil)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                AccordionExpandToolbarButton(expandedSections: $expandedSections)
             }
         }
-        .formStyle(.grouped)
+    }
+
+    private func aboutRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(size: 12.5, weight: .medium))
+                .monospacedDigit()
+        }
     }
 }

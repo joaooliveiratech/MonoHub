@@ -8,6 +8,7 @@ actor KimiUsageService {
         let value: String
         let source: String
         let isAPIKey: Bool
+        let isExpired: Bool
     }
 
     private static let codingHosts = [
@@ -17,7 +18,7 @@ actor KimiUsageService {
     private static let balanceURL = URL(string: "https://api.moonshot.ai/v1/users/me/balance")!
     private static let membershipNames = ["LEVEL_BASIC": "Moderato"]
 
-    private let http = HTTPClient(timeout: 6.0, resourceTimeout: 8.0)
+    private let http = HTTPClient.shared
 
     func fetchUsage() async -> ProviderStatus {
         guard let token = await loadToken() else {
@@ -28,6 +29,18 @@ actor KimiUsageService {
                 authSource: "Missing",
                 errorMessage: "No Kimi Code session and no API key in Settings.",
                 actionSuggestion: "Run `kimi login`, or add a Kimi API key in Settings › API Keys.",
+                lastUpdated: Date()
+            )
+        }
+
+        if token.isExpired {
+            return ProviderStatus(
+                provider: .kimi,
+                state: .expired("Session Expired"),
+                planName: "Kimi Code",
+                authSource: token.source,
+                errorMessage: "The Kimi Code session token has expired.",
+                actionSuggestion: "Open `kimi` once to renew the session.",
                 lastUpdated: Date()
             )
         }
@@ -53,7 +66,7 @@ actor KimiUsageService {
             return status
         }
 
-        if !token.isAPIKey, lastCode == 401 {
+        if !token.isAPIKey, lastCode == 401 || lastCode == 403 {
             return ProviderStatus(
                 provider: .kimi,
                 state: .expired("Session Expired"),
@@ -162,7 +175,7 @@ actor KimiUsageService {
 
     private func loadToken() async -> Token? {
         if let key = await APIKeyLookup.key(for: .kimi, environment: ["KIMI_API_KEY", "MOONSHOT_API_KEY"]) {
-            return Token(value: key.value, source: key.source, isAPIKey: true)
+            return Token(value: key.value, source: key.source, isAPIKey: true, isExpired: false)
         }
 
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -175,9 +188,9 @@ actor KimiUsageService {
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let accessToken = root["access_token"] as? String, !accessToken.isEmpty else { continue }
             if let expiresAt = FlexibleNumber.double(root["expires_at"]), expiresAt <= Date().timeIntervalSince1970 + 60 {
-                return Token(value: accessToken, source: "kimi CLI (expired)", isAPIKey: false)
+                return Token(value: accessToken, source: "kimi CLI (expired)", isAPIKey: false, isExpired: true)
             }
-            return Token(value: accessToken, source: "kimi CLI", isAPIKey: false)
+            return Token(value: accessToken, source: "kimi CLI", isAPIKey: false, isExpired: false)
         }
         return nil
     }

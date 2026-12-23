@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.17.8-brightgreen?style=flat-square" alt="Version v0.17.8" />
+  <img src="https://img.shields.io/badge/version-v0.19.0-brightgreen?style=flat-square" alt="Version v0.19.0" />
   <img src="https://img.shields.io/badge/platform-macOS%2027.0%2B-blue?style=flat-square&logo=apple" alt="macOS 27.0+" />
   <img src="https://img.shields.io/badge/architecture-Apple%20Silicon%20(ARM64)-orange?style=flat-square" alt="Apple Silicon ARM64" />
   <img src="https://img.shields.io/badge/swift-6.4-F05138?style=flat-square&logo=swift" alt="Swift 6.4" />
-  <img src="https://img.shields.io/badge/tests-429%20passed%20%2F%2056%20suites-brightgreen?style=flat-square" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-472%20passed%20%2F%2058%20suites-brightgreen?style=flat-square" alt="Tests" />
   <img src="https://img.shields.io/badge/telemetry-zero-success?style=flat-square" alt="Zero Telemetry" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT License" /></a>
 </p>

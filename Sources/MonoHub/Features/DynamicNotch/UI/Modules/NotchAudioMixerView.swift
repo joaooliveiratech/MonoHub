@@ -30,11 +30,12 @@ struct NotchAudioMixerView: View {
         .onAppear {
             deviceManager.startMonitoring(client: "NotchAudioMixerView")
             deviceManager.refreshDevices()
-            volumeManager.fetchVolume()
+            volumeManager.startMonitoring(client: "NotchAudioMixerView")
             processMixer.startMonitoring(client: "NotchAudioMixerView")
         }
         .onDisappear {
             processMixer.stopMonitoring(client: "NotchAudioMixerView")
+            volumeManager.stopMonitoring(client: "NotchAudioMixerView")
             deviceManager.stopMonitoring(client: "NotchAudioMixerView")
         }
     }
@@ -63,6 +64,24 @@ struct NotchAudioMixerView: View {
             Spacer()
 
             HStack(spacing: 6) {
+                if selectedSubTab == .apps && processMixer.hasCustomAdjustments {
+                    Button {
+                        NotchHaptics.tap()
+                        processMixer.resetAllToDefault()
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .frame(width: 24, height: 24)
+                            .background(
+                                Circle()
+                                    .fill(Color.orange.opacity(0.14))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(localized("Reset All (100%)"))
+                }
+
                 Button {
                     NotchHaptics.tap()
                     deviceManager.toggleInputMute()
@@ -228,17 +247,18 @@ struct NotchAudioMixerView: View {
                     get: { Double(session.isMuted ? 0 : session.volume) },
                     set: { processMixer.setVolume(Float($0), for: session.id) }
                 ),
-                range: 0...1.5,
-                tint: session.isMuted ? .red : (effectivePercent > 100 ? .orange : .green),
+                range: 0...1,
+                tint: session.isMuted ? .red : .green,
                 trackHeight: 5,
                 expandedHeight: 8
             )
 
             Text(session.isMuted ? localized("Muted") : "\(effectivePercent)%")
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundStyle(session.isMuted ? Color.red : (effectivePercent > 100 ? Color.orange : .white.opacity(0.75)))
+                .foregroundStyle(session.isMuted ? Color.red : .white.opacity(0.75))
                 .frame(width: 44, alignment: .trailing)
 
+            let isAtDefault = !session.isMuted && session.volume >= 0.99
             Button {
                 NotchHaptics.tap()
                 processMixer.setMuted(false, for: session.id)
@@ -255,7 +275,8 @@ struct NotchAudioMixerView: View {
                     )
             }
             .buttonStyle(.plain)
-            .opacity((!session.isMuted && abs(session.volume - 1.0) < 0.01) ? 0.35 : 1.0)
+            .disabled(isAtDefault)
+            .opacity(isAtDefault ? 0.35 : 1.0)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5.5)
@@ -329,7 +350,7 @@ struct NotchAudioMixerView: View {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(deviceManager.availableInputDevices) { device in
-                            let isSelected = device.id == deviceManager.currentInputDevice?.id || device.uid == deviceManager.currentInputDevice?.uid
+                            let isSelected = deviceManager.isCurrentInput(device)
                             let isLockedThis = deviceManager.isLockedMicrophone(device)
                             AudioDropdownRow(
                                 title: device.name,
@@ -389,7 +410,7 @@ struct NotchAudioMixerView: View {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(deviceManager.availableOutputDevices) { device in
-                            let isSelected = device.id == deviceManager.currentOutputDevice?.id || device.uid == deviceManager.currentOutputDevice?.uid
+                            let isSelected = deviceManager.isCurrentOutput(device)
                             let isPreferred = deviceManager.isPreferredOutput(device)
                             AudioDropdownRow(
                                 title: device.name,
